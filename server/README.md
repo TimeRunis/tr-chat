@@ -1,15 +1,14 @@
 # TR Chat Light
 
-Go 1.27 单机聊天服务。当前支持本机创建账号、设备登录、文本单聊与群聊、群管理、WebSocket 推送、已读进度、历史分页与断线补拉。文件传输仍在规划中。
+Go 1.27 单机聊天服务。当前支持自主注册、本机创建账号、设备登录、文本单聊与群聊、群管理、WebSocket 推送、已读进度、历史分页与断线补拉。文件传输仍在规划中。
 
 ## 本地运行
 
-在项目的 `server` 目录执行以下 PowerShell 命令。两次创建账号时分别输入至少 8 个字符的密码。没有默认账号。
+在项目的 `server` 目录执行以下 PowerShell 命令。默认使用邀请码注册，生成的邀请码可供一个账号在 7 天内注册。服务没有默认账号。
 
 ```powershell
 go build -o bin/tr-chat.exe ./cmd/tr-chat
-.\bin\tr-chat.exe add-user -account alice -name Alice
-.\bin\tr-chat.exe add-user -account bob -name Bob
+.\bin\tr-chat.exe invite-create
 .\bin\tr-chat.exe serve
 ```
 
@@ -18,9 +17,24 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 | 参数 | 环境变量 | 默认值 |
 | --- | --- | --- |
 | serve 的 `-addr` | TR_CHAT_ADDR | 127.0.0.1:8080 |
-| serve 和 add-user 的 `-data` | TR_CHAT_DATA | 当前工作目录下的 data |
+| serve 的 `-registration` | TR_CHAT_REGISTRATION | invite |
+| 所有命令的 `-data` | TR_CHAT_DATA | 当前工作目录下的 data |
 
-命令行参数优先。两个命令应使用同一数据目录。初次运行会创建 SQLite 数据库并应用内嵌迁移。每份数据只允许一个服务进程。备份时先停止服务，再复制整个数据目录。
+命令行参数优先。所有命令应使用同一数据目录。初次运行会创建 SQLite 数据库，已有数据库会自动升级到 v3，新增邀请码表。每份数据只允许一个服务进程。升级前建议先停止服务，再备份整个数据目录。
+
+## 注册与邀请码
+
+**默认使用 invite 模式。** 在启动时选择一种模式。切换模式需重启服务，已有账号和未到期的登录会话继续有效。完整的请求示例、返回值、错误码和排查步骤见[注册与邀请码操作指南](REGISTRATION.md)。
+
+| 模式 | 启动命令 | 用户注册条件 |
+| --- | --- | --- |
+| 开放注册 | `.\bin\tr-chat.exe serve -registration open` | 提交账号和密码即可 |
+| 邀请码注册 | `.\bin\tr-chat.exe serve -registration invite` | 还需提交有效邀请码 |
+| 关闭注册 | `.\bin\tr-chat.exe serve -registration closed` | 拒绝自主注册，本机管理命令仍可创建账号 |
+
+服务运行期间，可在同一目录另开终端执行 `invite-create`、`invite-list` 和 `invite-revoke -id 编号` 管理邀请码。邀请码明文仅在创建时显示。所有模式均可通过 `.\bin\tr-chat.exe add-user -account alice -name Alice` 手工建号，密码从终端输入。
+
+客户端先请求 GET `/api/v1/registration` 获取当前模式，再用 POST `/api/v1/register` 注册。成功后用 POST `/api/v1/session` 登录。
 
 ## 客户端联调
 
@@ -61,7 +75,7 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 群消息沿用单聊的消息、已读和历史接口。成员或群信息发生变化时，WebSocket 推送 conversation.changed，包含 conversationId、membershipId、active。active 为 true 时刷新摘要和成员列表，为 false 时清除对应加入身份的会话缓存。旧通知不得删除重新入群后产生的新身份。退群再加入会生成新 membershipId，已读位置从新加入时开始。
 
-角色权限不足返回 403 / GROUP_FORBIDDEN，过期或不属于本人的加入身份返回 403 / MEMBERSHIP_INVALID。原有数据库下次启动时自动从 v1 升级到 v2，升级前建议停服备份。
+角色权限不足返回 403 / GROUP_FORBIDDEN，过期或不属于本人的加入身份返回 403 / MEMBERSHIP_INVALID。
 
 ## 开发与检查
 

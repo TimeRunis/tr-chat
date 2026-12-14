@@ -22,8 +22,8 @@ func TestOpenAndRollback(t *testing.T) {
 		t.Fatal(mode, err)
 	}
 	for sql, want := range map[string]int{
-		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 2, "PRAGMA query_only": 1,
-		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 7,
+		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 3, "PRAGMA query_only": 1,
+		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 8,
 	} {
 		var n int
 		if err = db.read.QueryRow(sql).Scan(&n); err != nil || n != want {
@@ -102,5 +102,52 @@ func TestUpgradePreservesDirectChat(t *testing.T) {
 	msg, err := db.Read.ByID(ctx, 1)
 	if err != nil || msg.Body.String != "原有单聊" {
 		t.Fatal(msg, err)
+	}
+}
+
+func TestUpgradeFromV2PreservesGroupAndSession(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "chat.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, file := range []string{"001_initial.sql", "002_group_roles.sql"} {
+		migration, err := migrations.ReadFile("migrations/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(string(migration)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = db.Exec(`
+	INSERT INTO chat_user(account_key,display_name,password_hash,created_at) VALUES ('alice','Alice','unused',1);
+	INSERT INTO device_session(user_id,token_digest,device_name,expires_at,created_at) VALUES (1,'old-digest','phone',99,1);
+	INSERT INTO conversation(kind,title,creator_id,client_request_id,last_activity_at,created_at) VALUES ('group','群聊',1,'request',2,1);
+	INSERT INTO conversation_member(conversation_id,user_id,role,membership_id,visible_from_seq,read_seq,created_at)
+	VALUES (1,1,'owner','old-member',1,0,1);
+	PRAGMA user_version=2;`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	current, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	session, err := current.Read.CurrentSession(ctx, query.CurrentSessionParams{TokenDigest: "old-digest", ExpiresAt: 2})
+	if err != nil || session.UserID != 1 {
+		t.Fatal(session, err)
+	}
+	actor, err := current.Read.GroupActor(ctx, query.GroupActorParams{ConversationID: 1, UserID: session.UserID})
+	if err != nil || actor.Role != "owner" || actor.MembershipID != "old-member" {
+		t.Fatal(actor, err)
+	}
+	if invites, err := current.Read.ListInvites(ctx); err != nil || len(invites) != 0 {
+		t.Fatal(invites, err)
 	}
 }

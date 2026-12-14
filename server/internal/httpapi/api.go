@@ -24,15 +24,19 @@ import (
 
 type API struct {
 	http.Handler
-	service *chat.Service
-	hub     *hub
-	stop    context.CancelFunc
-	stopped chan struct{}
+	service      *chat.Service
+	registration chat.RegistrationMode
+	hub          *hub
+	stop         context.CancelFunc
+	stopped      chan struct{}
 }
 
-func New(db *store.DB) *API {
+func New(db *store.DB, mode chat.RegistrationMode) *API {
+	if !mode.Valid() {
+		mode = chat.RegistrationClosed
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &API{service: chat.New(db), hub: newHub(), stop: cancel, stopped: make(chan struct{})}
+	a := &API{service: chat.New(db), registration: mode, hub: newHub(), stop: cancel, stopped: make(chan struct{})}
 	r := chi.NewRouter()
 	a.Handler = r
 	r.Use(headers)
@@ -50,6 +54,10 @@ func New(db *store.DB) *API {
 		success(w, map[string]string{"status": "ok"})
 	})
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Get("/registration", func(w http.ResponseWriter, r *http.Request) {
+			success(w, map[string]chat.RegistrationMode{"mode": a.registration})
+		})
+		r.Post("/register", a.register)
 		r.Post("/session", a.login)
 		r.Get("/session", a.auth(func(w http.ResponseWriter, r *http.Request, s chat.Session) { success(w, s) }))
 		r.Delete("/session", a.auth(a.logout))
@@ -114,6 +122,14 @@ func failure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, chat.ErrInvalid):
 		problem(w, 400, "INVALID_REQUEST", "参数不正确")
+	case errors.Is(err, chat.ErrRegistrationClosed):
+		problem(w, 403, "REGISTRATION_CLOSED", "当前未开放注册")
+	case errors.Is(err, chat.ErrInviteRequired):
+		problem(w, 400, "INVITE_REQUIRED", "请输入邀请码")
+	case errors.Is(err, chat.ErrInvalidInvite):
+		problem(w, 403, "INVITE_INVALID", "邀请码无效或已失效")
+	case errors.Is(err, chat.ErrDuplicate):
+		problem(w, 409, "ACCOUNT_EXISTS", "账号已被使用")
 	case errors.Is(err, chat.ErrLogin):
 		problem(w, 401, "INVALID_CREDENTIALS", "账号或密码错误")
 	case errors.Is(err, chat.ErrExpired):
@@ -151,6 +167,23 @@ const cookieName = "__Host-trchat"
 func csrf(token string) string {
 	b := sha256.Sum256([]byte("csrf:" + token))
 	return hex.EncodeToString(b[:])
+}
+
+func (a *API) register(w http.ResponseWriter, r *http.Request) {
+	if a.registration == chat.RegistrationClosed {
+		failure(w, chat.ErrRegistrationClosed)
+		return
+	}
+	var in chat.Registration
+	if !decode(w, r, &in) {
+		return
+	}
+	user, err := a.service.Register(r.Context(), a.registration, in)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, user)
 }
 
 func (a *API) login(w http.ResponseWriter, r *http.Request) {

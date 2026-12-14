@@ -28,11 +28,15 @@ type fixture struct {
 
 func start(t *testing.T, dir string) *fixture {
 	t.Helper()
+	return startWithMode(t, dir, chat.RegistrationInvite)
+}
+func startWithMode(t *testing.T, dir string, mode chat.RegistrationMode) *fixture {
+	t.Helper()
 	db, err := store.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := httpapi.New(db)
+	api := httpapi.New(db, mode)
 	f := &fixture{db, api, httptest.NewServer(api)}
 	t.Cleanup(f.close)
 	return f

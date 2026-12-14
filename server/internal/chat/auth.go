@@ -84,28 +84,56 @@ func verifyPassword(password, encoded string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(encoded)) == 1
 }
 
+// CreateUser is reserved for the local add-user command. HTTP uses Register.
 func (s *Service) CreateUser(ctx context.Context, account, name, password string) (int64, error) {
+	u, err := s.createAccount(ctx, account, name, password, "")
+	return u.ID, err
+}
+
+func (s *Service) createAccount(ctx context.Context, account, name, password, inviteDigest string) (User, error) {
 	key := accountKey(account)
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = key
 	}
-	if key == "" || len(key) > 128 || len(name) > 256 || strings.IndexFunc(key, unicode.IsControl) >= 0 || utf8.RuneCountInString(password) < 8 || len(password) > 1024 {
-		return 0, ErrInvalid
+	if key == "" || len(account) > 128 || len(key) > 128 || len(name) > 256 ||
+		strings.IndexFunc(key, unicode.IsControl) >= 0 || strings.IndexFunc(name, unicode.IsControl) >= 0 ||
+		utf8.RuneCountInString(password) < 8 || len(password) > 1024 {
+		return User{}, ErrInvalid
+	}
+	// Share the memory budget for Argon2 with login requests.
+	select {
+	case s.hashing <- struct{}{}:
+		defer func() { <-s.hashing }()
+	default:
+		return User{}, store.ErrBusy
 	}
 	salt := make([]byte, 16)
 	rand.Read(salt)
 	hash := passwordHash(password, salt)
 	var id int64
 	err := s.db.Write(ctx, func(q *query.Queries) error {
+		now := time.Now().UnixMilli()
+		if inviteDigest != "" {
+			n, err := q.ConsumeInvite(ctx, query.ConsumeInviteParams{CodeDigest: inviteDigest, ExpiresAt: now})
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return ErrInvalidInvite
+			}
+		}
 		var err error
-		id, err = q.CreateUser(ctx, query.CreateUserParams{AccountKey: key, DisplayName: name, PasswordHash: hash, CreatedAt: time.Now().UnixMilli()})
+		id, err = q.CreateUser(ctx, query.CreateUserParams{AccountKey: key, DisplayName: name, PasswordHash: hash, CreatedAt: now})
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrDuplicate
 		}
 		return err
 	})
-	return id, err
+	if err != nil {
+		return User{}, err
+	}
+	return User{ID: id, Name: name}, nil
 }
 
 func (s *Service) Login(ctx context.Context, account, password, device string) (Session, error) {

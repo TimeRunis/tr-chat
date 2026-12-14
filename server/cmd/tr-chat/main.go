@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/TimeRunis/tr-chat/server/internal/chat"
@@ -40,24 +42,38 @@ func setting(name, fallback string) string {
 }
 
 func run(ctx context.Context, args []string) error {
+	return runWithOutput(ctx, args, os.Stdout)
+}
+
+func runWithOutput(ctx context.Context, args []string, out io.Writer) error {
 	action := "serve"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		action, args = args[0], args[1:]
 	}
 	flags := flag.NewFlagSet("tr-chat "+action, flag.ContinueOnError)
 	dir := flags.String("data", setting("TR_CHAT_DATA", "data"), "SQLite 数据目录")
-	var addr, account, name string
+	var addr, account, name, registration string
+	var uses, inviteID int64
+	var ttl time.Duration
 	switch action {
 	case "serve":
 		flags.StringVar(&addr, "addr", setting("TR_CHAT_ADDR", "127.0.0.1:8080"), "HTTP 监听地址")
+		flags.StringVar(&registration, "registration", setting("TR_CHAT_REGISTRATION", string(chat.RegistrationInvite)), "自主注册模式（open、invite、closed）")
 	case "add-user":
 		flags.StringVar(&account, "account", "", "登录账号")
 		flags.StringVar(&name, "name", "", "显示名称，默认使用账号")
+	case "invite-create":
+		flags.Int64Var(&uses, "uses", 1, "允许注册的账号数")
+		flags.DurationVar(&ttl, "ttl", 7*24*time.Hour, "有效期，如 30m、24h、168h")
+	case "invite-list":
+		// Only the common data directory flag applies.
+	case "invite-revoke":
+		flags.Int64Var(&inviteID, "id", 0, "要撤销的邀请码编号")
 	default:
-		return errors.New("可用命令为 serve 和 add-user")
+		return errors.New("可用命令为 serve、add-user、invite-create、invite-list 和 invite-revoke")
 	}
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "用法: tr-chat [serve | add-user] [选项]")
+		fmt.Fprintln(flags.Output(), "用法: tr-chat [serve | add-user | invite-create | invite-list | invite-revoke] [选项]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -69,12 +85,38 @@ func run(ctx context.Context, args []string) error {
 	if action == "add-user" && strings.TrimSpace(account) == "" {
 		return errors.New("请通过 -account 指定账号")
 	}
+	mode := chat.RegistrationMode(registration)
+	if action == "serve" && !mode.Valid() {
+		return errors.New("注册模式仅支持 open、invite、closed")
+	}
+	if action == "invite-create" && (uses < 1 || ttl < time.Second) {
+		return errors.New("-uses 必须为正整数，-ttl 至少为 1s")
+	}
+	if action == "invite-revoke" && inviteID < 1 {
+		return errors.New("请使用 -id 指定有效的邀请码编号")
+	}
 	db, err := store.Open(ctx, *dir)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	if action == "add-user" {
+	switch action {
+	case "invite-create":
+		invite, err := chat.New(db).CreateInvite(ctx, uses, ttl)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "ID=%d  USES=%d  EXPIRES=%s\nCODE=%s\n", invite.ID, uses, invite.ExpiresAt.Format(time.RFC3339Nano), invite.Code)
+		return err
+	case "invite-list":
+		return listInvites(ctx, db, out)
+	case "invite-revoke":
+		if err := chat.New(db).RevokeInvite(ctx, inviteID); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "已撤销邀请码 #%d\n", inviteID)
+		return err
+	case "add-user":
 		password, err := readPassword()
 		if err != nil {
 			return err
@@ -99,7 +141,30 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return serve(ctx, ln, db)
+	return serve(ctx, ln, db, mode)
+}
+
+func listInvites(ctx context.Context, db *store.DB, out io.Writer) error {
+	rows, err := db.Read.ListInvites(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSTATUS\tUSED/MAX\tEXPIRES (UTC)")
+	for _, row := range rows {
+		status := "active"
+		switch {
+		case row.RevokedAt.Valid:
+			status = "revoked"
+		case row.ExpiresAt <= now:
+			status = "expired"
+		case row.UsedCount >= row.MaxUses:
+			status = "exhausted"
+		}
+		fmt.Fprintf(w, "%d\t%s\t%d/%d\t%s\n", row.ID, status, row.UsedCount, row.MaxUses, time.UnixMilli(row.ExpiresAt).UTC().Format(time.RFC3339Nano))
+	}
+	return w.Flush()
 }
 
 func readPassword() (string, error) {
@@ -117,13 +182,13 @@ func readPassword() (string, error) {
 	return "", errors.New("请从标准输入提供一行密码")
 }
 
-func serve(ctx context.Context, ln net.Listener, db *store.DB) error {
-	api := httpapi.New(db)
+func serve(ctx context.Context, ln net.Listener, db *store.DB, mode chat.RegistrationMode) error {
+	api := httpapi.New(db, mode)
 	defer api.Close()
 	server := &http.Server{Handler: api, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	result := make(chan error, 1)
 	go func() { result <- server.Serve(ln) }()
-	slog.Info("TR Chat light", "addr", ln.Addr().String())
+	slog.Info("TR Chat light", "addr", ln.Addr().String(), "registration", mode)
 	select {
 	case err := <-result:
 		return err

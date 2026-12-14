@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TimeRunis/tr-chat/server/internal/chat"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/gofrs/flock"
 )
@@ -26,7 +27,7 @@ func TestServeAndShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, listener, db) }()
+	go func() { done <- serve(ctx, listener, db, chat.RegistrationInvite) }()
 	client := http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get("http://" + listener.Addr().String() + "/healthz")
 	if err != nil {
