@@ -19,3 +19,16 @@ WHERE s.token_digest=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.status=
 
 -- name: Revoke :exec
 UPDATE device_session SET revoked_at=? WHERE id=? AND revoked_at IS NULL;
+
+-- name: SetDisplayName :exec
+UPDATE chat_user SET display_name=? WHERE id=? AND status='active';
+
+-- name: NotifyProfile :exec
+INSERT INTO outbox_event(event_type,resource_id,recipient_id,available_at,created_at)
+VALUES ('profile.changed',sqlc.arg(uid),sqlc.arg(uid),sqlc.arg(ts),sqlc.arg(ts));
+
+-- name: NotifyRosterChange :exec
+INSERT INTO outbox_event(event_type,resource_id,recipient_id,membership_id,available_at,created_at)
+SELECT 'conversation.changed',m.conversation_id,m.user_id,m.membership_id,sqlc.arg(ts),sqlc.arg(ts)
+FROM conversation_member self JOIN conversation_member m ON self.conversation_id=m.conversation_id
+WHERE self.user_id=sqlc.arg(uid) AND self.active=1 AND m.active=1;

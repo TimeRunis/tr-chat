@@ -35,11 +35,21 @@ func TestPendingAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := s.Direct(ctx, sender, recipient, uuid.NewString())
+	_, pending, err := s.Direct(ctx, sender, recipient, uuid.NewString())
+	if err != nil || pending == nil {
+		t.Fatal("missing invitation", err)
+	}
+	if _, err := s.DecideInvitation(ctx, recipient, pending.ID, "accept"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.dispatchBatch(ctx, func(int64, int64, string, time.Time, any) {}); err != nil {
+		t.Fatal(err)
+	}
+	a, _, err := s.Direct(ctx, sender, recipient, uuid.NewString())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Direct(ctx, recipient, sender, uuid.NewString())
+	b, _, err := s.Direct(ctx, recipient, sender, uuid.NewString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +58,7 @@ func TestPendingAfterRestart(t *testing.T) {
 		id     int64
 		member string
 	}{{sender, a.Membership}, {recipient, b.Membership}, {sender, a.Membership}, {recipient, b.Membership}} {
-		if _, err = s.Send(ctx, input.id, a.ID, TextRequest{Membership: input.member, ClientID: uuid.NewString(), Type: "text", Text: "hello"}); err != nil {
+		if _, err = s.Send(ctx, input.id, a.ID, MessageRequest{Membership: input.member, ClientID: uuid.NewString(), Type: "text", Text: "hello"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -80,7 +90,7 @@ func TestPendingAfterRestart(t *testing.T) {
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := s.Send(cancelled, recipient, b.ID, TextRequest{Membership: b.Membership, ClientID: uuid.NewString(), Type: "text", Text: "cancel"}); !errors.Is(err, context.Canceled) {
+	if _, err := s.Send(cancelled, recipient, b.ID, MessageRequest{Membership: b.Membership, ClientID: uuid.NewString(), Type: "text", Text: "cancel"}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

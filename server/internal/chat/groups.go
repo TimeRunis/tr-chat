@@ -73,6 +73,11 @@ func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name st
 	fingerprint := digest(string(canonical))
 	var cid int64
 	err = s.db.Write(ctx, func(q *query.Queries) error {
+		if _, err := q.PreviousInvitation(ctx, query.PreviousInvitationParams{InviterID: uid, ClientRequestID: sql.NullString{String: requestID, Valid: true}}); err == nil {
+			return ErrConflict
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		prior, err := q.CreatedConversation(ctx, query.CreatedConversationParams{CreatorID: uid, ClientRequestID: requestID})
 		if err == nil {
 			if prior.CreationDigest.String != fingerprint {
@@ -95,15 +100,14 @@ func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name st
 		if err != nil {
 			return err
 		}
+		if err := join(ctx, q, cid, uid, 0, Owner); err != nil {
+			return err
+		}
 		for _, id := range ids {
-			role := Member
-			if id == uid {
-				role = Owner
-			} else if err := activeUser(ctx, q, id); err != nil {
-				return err
-			}
-			if err := join(ctx, q, cid, id, 0, role); err != nil {
-				return err
+			if id != uid {
+				if _, err := invite(ctx, q, cid, uid, id); err != nil {
+					return err
+				}
 			}
 		}
 		return changed(ctx, q, cid)
@@ -145,7 +149,7 @@ type groupAction int
 
 const (
 	renameGroup groupAction = iota
-	addMember
+	inviteMember
 	removeMember
 	leaveGroup
 	setRole
@@ -173,7 +177,7 @@ func (s *Service) editGroup(ctx context.Context, uid, cid int64, membership stri
 			if actor.Role != Owner {
 				return ErrForbidden
 			}
-		case renameGroup, addMember, removeMember:
+		case renameGroup, inviteMember, removeMember:
 			if actor.Role != Owner && actor.Role != Admin {
 				return ErrForbidden
 			}
@@ -220,29 +224,6 @@ func groupMember(ctx context.Context, q *query.Queries, cid, target int64) (Grou
 	return GroupMember{ConversationID: cid, UserID: row.UserID, DisplayName: row.DisplayName, Membership: row.MembershipID, Role: row.Role, Active: true}, nil
 }
 
-func (s *Service) AddMember(ctx context.Context, uid, cid, target int64, membership string) (GroupMember, error) {
-	var result GroupMember
-	err := s.editGroup(ctx, uid, cid, membership, addMember, func(q *query.Queries, actor query.GroupActorRow) error {
-		if err := activeUser(ctx, q, target); err != nil {
-			return err
-		}
-		var err error
-		result, err = groupMember(ctx, q, cid, target)
-		if !errors.Is(err, ErrNotFound) {
-			return err
-		} // An existing member keeps its role and read position.
-		if err = join(ctx, q, cid, target, actor.LatestSeq, Member); err != nil {
-			return err
-		}
-		result, err = groupMember(ctx, q, cid, target)
-		if err != nil {
-			return err
-		}
-		return changed(ctx, q, cid)
-	})
-	return result, err
-}
-
 func (s *Service) SetRole(ctx context.Context, uid, cid, target int64, membership, role string) (GroupMember, error) {
 	var result GroupMember
 	if role != Admin && role != Member {
@@ -259,6 +240,11 @@ func (s *Service) SetRole(ctx context.Context, uid, cid, target int64, membershi
 		}
 		if result.Role == role {
 			return nil
+		}
+		if role == Member {
+			if err := cancelInvitations(ctx, q, cid, target); err != nil {
+				return err
+			}
 		}
 		result.Role = role
 		if err = q.ChangeGroupRole(ctx, query.ChangeGroupRoleParams{Role: role, ConversationID: cid, UserID: target}); err != nil {
@@ -286,6 +272,9 @@ func (s *Service) RemoveMember(ctx context.Context, uid, cid, target int64, memb
 		if err = changed(ctx, q, cid); err != nil {
 			return err
 		}
+		if err := cancelInvitations(ctx, q, cid, target); err != nil {
+			return err
+		}
 		return q.RemoveGroupMember(ctx, query.RemoveGroupMemberParams{ConversationID: cid, UserID: target})
 	})
 }
@@ -298,6 +287,9 @@ func (s *Service) Dissolve(ctx context.Context, uid, cid int64, membership strin
 		if err := q.DissolveGroup(ctx, query.DissolveGroupParams{
 			ID: cid, DissolvedAt: sql.NullInt64{Int64: time.Now().UnixMilli(), Valid: true},
 		}); err != nil {
+			return err
+		}
+		if err := cancelInvitations(ctx, q, cid, 0); err != nil {
 			return err
 		}
 		return q.DeactivateGroup(ctx, cid)

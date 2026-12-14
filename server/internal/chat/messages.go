@@ -28,15 +28,20 @@ type Message struct {
 	ClientID       string    `json:"clientMessageId"`
 	Type           string    `json:"type"`
 	Text           string    `json:"text"`
-	File           any       `json:"file"`
+	File           *File     `json:"file"`
 	CreatedAt      time.Time `json:"createdAt"`
 }
 
 func messageFrom(m query.Message) Message {
-	return Message{ID: m.ID, ConversationID: m.ConversationID, Seq: m.Seq, SenderID: m.SenderID, ClientID: m.ClientMessageID, Type: m.Kind, Text: m.Body.String, CreatedAt: time.UnixMilli(m.CreatedAt).UTC()}
+	var file *File
+	if m.FileID.Valid {
+		file = &File{ID: m.FileID.Int64}
+	}
+	return Message{File: file, ID: m.ID, ConversationID: m.ConversationID, Seq: m.Seq, SenderID: m.SenderID, ClientID: m.ClientMessageID, Type: m.Kind, Text: m.Body.String, CreatedAt: time.UnixMilli(m.CreatedAt).UTC()}
 }
 
-type TextRequest struct {
+type MessageRequest struct {
+	FileID     string `json:"fileId"`
 	Membership string `json:"membershipId"`
 	ClientID   string `json:"clientMessageId"`
 	Type       string `json:"type"`
@@ -48,20 +53,25 @@ func validUUID(v string) bool {
 	return err == nil && id != uuid.Nil && id.String() == v
 }
 
-// Use the same length-prefixed digest across database engines. The final
-// marker is the missing file ID of a text message.
-func (r TextRequest) digest(cid int64) string {
+// Encode a missing text or file field with an all-ones length marker.
+func (r MessageRequest) digest(cid int64) string {
 	h := sha256.New()
-	for _, v := range []string{strconv.FormatInt(cid, 10), r.Membership, r.Type, r.Text} {
+	for _, v := range []string{strconv.FormatInt(cid, 10), r.Membership, r.Type, r.Text, r.FileID} {
+		if v == "" {
+			h.Write([]byte{255, 255, 255, 255})
+			continue
+		}
 		h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(v))))
 		h.Write([]byte(v))
 	}
-	h.Write([]byte{255, 255, 255, 255})
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (s *Service) Send(ctx context.Context, uid, cid int64, r TextRequest) (Message, error) {
-	if !validUUID(r.ClientID) || !validUUID(r.Membership) || r.Type != "text" || strings.TrimSpace(r.Text) == "" || !utf8.ValidString(r.Text) || len(r.Text) > 16384 {
+func (s *Service) Send(ctx context.Context, uid, cid int64, r MessageRequest) (Message, error) {
+	fileID, _ := strconv.ParseInt(r.FileID, 10, 64)
+	validFile := r.Type == "file" && r.Text == "" && fileID > 0 && strconv.FormatInt(fileID, 10) == r.FileID
+	validText := r.Type == "text" && r.FileID == "" && strings.TrimSpace(r.Text) != "" && utf8.ValidString(r.Text) && len(r.Text) <= 16384
+	if !validUUID(r.ClientID) || !validUUID(r.Membership) || !validFile && !validText {
 		return Message{}, ErrInvalid
 	}
 	hash := r.digest(cid)
@@ -88,6 +98,15 @@ func (s *Service) Send(ctx context.Context, uid, cid int64, r TextRequest) (Mess
 			return err
 		}
 		now := time.Now().UnixMilli()
+		if validFile {
+			n, err := q.BindAttachment(ctx, query.BindAttachmentParams{ID: fileID, UploaderID: uid, ConversationID: cid, MembershipID: r.Membership, ExpiresAt: sql.NullInt64{Int64: now, Valid: true}})
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return ErrFile
+			}
+		}
 		seq, err := q.AdvanceConversation(ctx, query.AdvanceConversationParams{ID: cid, LastActivityAt: now})
 		if err != nil {
 			return err
@@ -96,8 +115,8 @@ func (s *Service) Send(ctx context.Context, uid, cid int64, r TextRequest) (Mess
 		if err != nil {
 			return err
 		}
-		m, err = q.InsertText(ctx, query.InsertTextParams{ConversationID: cid, Seq: seq, SenderID: uid, MembershipID: r.Membership,
-			SenderOrdinal: ordinal, ClientMessageID: r.ClientID, RequestDigest: hash, Body: sql.NullString{String: r.Text, Valid: true}, CreatedAt: now})
+		m, err = q.InsertMessage(ctx, query.InsertMessageParams{Kind: r.Type, ConversationID: cid, Seq: seq, SenderID: uid, MembershipID: r.Membership,
+			SenderOrdinal: ordinal, ClientMessageID: r.ClientID, RequestDigest: hash, Body: sql.NullString{String: r.Text, Valid: validText}, FileID: sql.NullInt64{Int64: fileID, Valid: validFile}, CreatedAt: now})
 		if err != nil {
 			return err
 		}
@@ -107,7 +126,9 @@ func (s *Service) Send(ctx context.Context, uid, cid int64, r TextRequest) (Mess
 		return Message{}, err
 	}
 	s.signal()
-	return messageFrom(m), nil
+	msg := messageFrom(m)
+	err = s.populateFiles(ctx, []*Message{&msg})
+	return msg, err
 }
 
 type Page[T any] struct {
@@ -150,10 +171,14 @@ func (s *Service) History(ctx context.Context, uid, cid, before, after, limit in
 		slices.Reverse(rows)
 	}
 	out.Items = make([]Message, len(rows))
+	var files []*Message
 	for i, m := range rows {
 		out.Items[i] = messageFrom(m)
+		if m.FileID.Valid {
+			files = append(files, &out.Items[i])
+		}
 	}
-	return out, nil
+	return out, s.populateFiles(ctx, files)
 }
 
 type Progress struct {
@@ -203,6 +228,7 @@ func (s *Service) Sync(ctx context.Context, uid, cursor, limit int64) (Page[Prog
 
 func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, cursor, limit int64) (Page[Summary], error) {
 	out := Page[Summary]{Items: []Summary{}}
+	var files []*Message
 	if len(targets) == 0 {
 		targets = []int64{}
 	}
@@ -228,24 +254,28 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 		}
 		if r.LastID.Valid {
 			item.Last = &Message{ID: r.LastID.Int64, ConversationID: r.ID, Seq: r.LatestSeq, SenderID: r.SenderID.Int64, ClientID: r.ClientMessageID.String, Type: "text", Text: r.Body.String, CreatedAt: time.UnixMilli(r.CreatedAt.Int64).UTC()}
+			if r.FileID.Valid {
+				item.Last.Type = "file"
+				item.Last.File = &File{ID: r.FileID.Int64}
+				files = append(files, item.Last)
+			}
 		}
 		out.Items = append(out.Items, item)
 	}
-	return out, nil
+	return out, s.populateFiles(ctx, files)
 }
 
-func (s *Service) Direct(ctx context.Context, uid, peer int64, requestID string) (Summary, error) {
+// Direct returns an active conversation or a request awaiting the peer's decision.
+func (s *Service) Direct(ctx context.Context, uid, peer int64, requestID string) (Summary, *Invitation, error) {
 	if uid == peer || peer < 1 || !validUUID(requestID) {
-		return Summary{}, ErrInvalid
+		return Summary{}, nil, ErrInvalid
 	}
 	key := sql.NullString{String: fmt.Sprintf("%d/%d", min(uid, peer), max(uid, peer)), Valid: true}
+	rid := sql.NullString{String: requestID, Valid: true}
 	var cid int64
+	var pending *Invitation
 	err := s.db.Write(ctx, func(q *query.Queries) error {
-		_, err := q.DisplayName(ctx, peer)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
+		if err := activeUser(ctx, q, peer); err != nil {
 			return err
 		}
 		prior, err := q.CreatedConversation(ctx, query.CreatedConversationParams{CreatorID: uid, ClientRequestID: requestID})
@@ -255,32 +285,59 @@ func (s *Service) Direct(ctx context.Context, uid, peer int64, requestID string)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		prev, err := q.PreviousInvitation(ctx, query.PreviousInvitationParams{InviterID: uid, ClientRequestID: rid})
+		if err == nil && prev.InviteeID != peer {
+			return ErrConflict
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		now := time.Now().UnixMilli()
 		cid, err = q.DirectID(ctx, key)
+		if errors.Is(err, sql.ErrNoRows) {
+			if err = q.CreateDirect(ctx, query.CreateDirectParams{CreatorID: uid, ClientRequestID: requestID, DirectKey: key, CreatedAt: now, LastActivityAt: now}); err != nil {
+				return err
+			}
+			cid, err = q.DirectID(ctx, key)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = q.Member(ctx, query.MemberParams{ConversationID: cid, UserID: uid}); err == nil {
+			return nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		pending = &Invitation{Kind: "direct", ConversationID: cid, State: "pending", InviteeID: peer}
+		if prev.ID != 0 {
+			pending.ID = prev.ID
+			pending.State = prev.State
+			return nil
+		}
+		existing, err := q.DirectPending(ctx, cid)
 		if err == nil {
+			pending.ID = existing.ID
+			pending.InviteeID = existing.InviteeID
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		now := time.Now().UnixMilli()
-		if err = q.CreateDirect(ctx, query.CreateDirectParams{CreatorID: uid, ClientRequestID: requestID, DirectKey: key, CreatedAt: now, LastActivityAt: now}); err != nil {
+		if err = q.CreateInvitation(ctx, query.CreateInvitationParams{ConversationID: cid, InviterID: uid, InviteeID: peer, CreatedAt: now, ClientRequestID: rid}); err != nil {
 			return err
 		}
-		cid, err = q.DirectID(ctx, key)
-		if err != nil {
-			return err
-		}
-		for _, id := range []int64{uid, peer} {
-			if err = q.AddMember(ctx, query.AddMemberParams{ConversationID: cid, UserID: id, MembershipID: uuid.NewString(), CreatedAt: now}); err != nil {
-				return err
-			}
-		}
-		return nil
+		pending.ID, err = q.PendingInvitation(ctx, query.PendingInvitationParams{ConversationID: cid, InviteeID: peer})
+		return err
 	})
 	if err != nil {
-		return Summary{}, err
+		return Summary{}, nil, err
 	}
-	return s.summary(ctx, uid, cid)
+	if pending != nil {
+		s.signal()
+		return Summary{}, pending, nil
+	}
+	summary, err := s.summary(ctx, uid, cid)
+	return summary, nil, err
 }
 
 func (s *Service) summary(ctx context.Context, uid, cid int64) (Summary, error) {

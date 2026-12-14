@@ -8,6 +8,21 @@ import (
 
 const conversations = "/api/v1/conversations"
 
+const inbox = "/api/v1/invitations"
+
+func (f *fixture) decide(t *testing.T, token string, inv object, decision string, status int) object {
+	t.Helper()
+	return f.request(t, "PUT", inbox+"/"+inv["invitationId"].(string), token, object{"decision": decision}, status)
+}
+func (f *fixture) pending(t *testing.T, token string) object {
+	t.Helper()
+	items := f.request(t, "GET", inbox, token, nil, 200)["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected one invitation, got %v", items)
+	}
+	return items[0].(object)
+}
+
 func TestGroupLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	f := start(t, dir)
@@ -26,6 +41,10 @@ func TestGroupLifecycle(t *testing.T) {
 	base := conversations + "/" + cid
 	members := base + "/members"
 	messages := base + "/messages"
+	read(t, adminWS, "invitation.changed")
+	f.decide(t, mt, f.pending(t, mt), "accept", 200)
+	f.decide(t, at, f.pending(t, at), "accept", 200)
+	read(t, adminWS, "invitation.changed")
 	change := read(t, adminWS, "conversation.changed")
 	if change["conversationId"] != cid || change["active"] != true {
 		t.Fatal(change)
@@ -58,7 +77,7 @@ func TestGroupLifecycle(t *testing.T) {
 	}
 	add := func(token, actor, target string, status int) object {
 		t.Helper()
-		return f.request(t, "POST", members, token, object{"membershipId": actor, "userId": target}, status)
+		return f.request(t, "POST", base+"/invitations", token, object{"membershipId": actor, "userId": target}, status)
 	}
 	rename := func(token, actor string, status int) {
 		t.Helper()
@@ -72,7 +91,7 @@ func TestGroupLifecycle(t *testing.T) {
 	setRole(mt, mid, member, "admin", 403)
 	setRole(ot, oid, owner, "member", 403)
 	setRole(ot, oid, admin, "owner", 400)
-	remove(ot, oid, owner, 403)
+	f.request(t, "POST", base+"/leave", ot, object{"membershipId": oid}, 403)
 	add(mt, mid, outsider, 403)
 	remove(mt, mid, admin, 403)
 	rename(mt, mid, 403)
@@ -112,7 +131,13 @@ func TestGroupLifecycle(t *testing.T) {
 	f.request(t, "PUT", base+"/read", at, object{"membershipId": aid, "readSeq": "1"}, 200)
 	read(t, adminWS, "read.updated")
 	xws := f.socket(t, xt)
-	xid := add(at, aid, outsider, 200)["membershipId"].(string)
+	accept := func(inv object) string {
+		read(t, xws, "invitation.changed")
+		result := f.decide(t, xt, inv, "accept", 200)
+		read(t, xws, "invitation.changed")
+		return result["membershipId"].(string)
+	}
+	xid := accept(add(at, aid, outsider, 200))
 	if got := read(t, xws, "conversation.changed"); got["membershipId"] != xid || got["active"] != true {
 		t.Fatal(got)
 	}
@@ -131,7 +156,7 @@ func TestGroupLifecycle(t *testing.T) {
 	send(xt, xid, "退出后", 403)
 	f.request(t, "GET", messages, xt, nil, 404)
 	send(mt, mid, "群内可见", 200)
-	fresh := add(ot, oid, outsider, 200)["membershipId"].(string)
+	fresh := accept(add(ot, oid, outsider, 200))
 	if fresh == xid {
 		t.Fatal("reused membership id")
 	}
@@ -145,14 +170,14 @@ func TestGroupLifecycle(t *testing.T) {
 	if items := f.request(t, "GET", messages, xt, nil, 200)["items"].([]any); len(items) != 0 {
 		t.Fatal(items)
 	}
-	remove(xt, fresh, outsider, 200)
+	f.request(t, "POST", base+"/leave", xt, object{"membershipId": fresh}, 200)
 	setRole(ot, oid, member, "admin", 200)
 	remove(at, aid, member, 403)
 	setRole(ot, oid, admin, "member", 200)
 	rename(at, aid, 403)
 	add(at, aid, outsider, 403)
-	remove(at, aid, admin, 200)
-	if got := add(ot, oid, admin, 200); got["role"] != "member" || got["membershipId"] == aid {
+	f.request(t, "POST", base+"/leave", at, object{"membershipId": aid}, 200)
+	if got := f.decide(t, at, add(ot, oid, admin, 200), "accept", 200); got["state"] != "accepted" || got["membershipId"] == aid {
 		t.Fatal(got)
 	}
 	f.close()
@@ -178,7 +203,7 @@ func TestGroupLifecycle(t *testing.T) {
 func TestGroupsAreIsolatedFromDirects(t *testing.T) {
 	f := start(t, t.TempDir())
 	_, token := f.user(t, "creator")
-	peer, _ := f.user(t, "peer")
+	peer, peerToken := f.user(t, "peer")
 	id := uuid.NewString()
 	req := object{"kind": "group", "clientRequestId": id, "title": "测试", "memberIds": []string{peer, "9999"}}
 	f.request(t, "POST", conversations, token, req, 404)
@@ -186,6 +211,8 @@ func TestGroupsAreIsolatedFromDirects(t *testing.T) {
 		t.Fatal("partial group creation", got)
 	}
 	direct := f.request(t, "POST", conversations, token, object{"kind": "direct", "peerId": peer, "clientRequestId": id}, 200)
+	f.decide(t, peerToken, direct, "accept", 200)
+	direct = f.request(t, "GET", conversations, token, nil, 200)["items"].([]any)[0].(object)
 	req["memberIds"] = []string{peer}
 	f.request(t, "POST", conversations, token, req, 409)
 	path := conversations + "/" + direct["conversationId"].(string)

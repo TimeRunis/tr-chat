@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
@@ -49,6 +50,24 @@ func (s *Service) dispatchBatch(ctx context.Context, notify Notify) (bool, error
 	ids := make([]int64, 0, len(rows))
 	for _, e := range rows {
 		ids = append(ids, e.ID)
+		if e.EventType == "invitation.changed" || e.EventType == "profile.changed" {
+			devices, err := s.db.Read.Devices(ctx, query.DevicesParams{UserID: e.RecipientID.Int64, ExpiresAt: time.Now().UnixMilli()})
+			if err != nil {
+				return false, err
+			}
+			key := "invitationId"
+			if e.EventType == "profile.changed" {
+				key = "userId"
+			}
+			data := map[string]string{key: strconv.FormatInt(e.ResourceID, 10)}
+			if e.EventType == "invitation.changed" {
+				data["state"] = e.InvitationState
+			}
+			for _, device := range devices {
+				notify(device, e.ID, e.EventType, time.UnixMilli(e.CreatedAt).UTC(), data)
+			}
+			continue
+		}
 		if e.EventType == "read.updated" || e.EventType == "conversation.changed" {
 			if err := s.dispatchPersonal(ctx, e, notify); err != nil {
 				return false, err
@@ -64,6 +83,9 @@ func (s *Service) dispatchBatch(ctx context.Context, notify Notify) (bool, error
 			return false, err
 		}
 		msg := messageFrom(m)
+		if err := s.populateFiles(ctx, []*Message{&msg}); err != nil {
+			return false, err
+		}
 		for _, r := range recipients {
 			notify(r.DeviceID, e.ID, e.EventType, msg.CreatedAt, map[string]any{"membershipId": r.MembershipID, "message": msg})
 		}

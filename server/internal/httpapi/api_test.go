@@ -135,12 +135,23 @@ func TestDirectChatAndRestart(t *testing.T) {
 	direct := func(token, peer string) object {
 		return f.request(t, "POST", "/api/v1/conversations", token, object{"kind": "direct", "peerId": peer, "clientRequestId": uuid.NewString()}, 200)
 	}
+	wa, wb := f.socket(t, a), f.socket(t, b)
+	pending := direct(a, bid)
+	if pending["state"] != "pending" || pending["membershipId"] != nil {
+		t.Fatal(pending)
+	}
+	read(t, wb, "invitation.changed")
+	f.decide(t, b, pending, "accept", 200)
+	for _, conn := range []*websocket.Conn{wa, wb} {
+		read(t, conn, "invitation.changed")
+		read(t, conn, "conversation.changed")
+	}
 	ca, cb := direct(a, bid), direct(b, aid)
 	if ca["conversationId"] != cb["conversationId"] || ca["membershipId"] == cb["membershipId"] {
 		t.Fatal(ca, cb)
 	}
 	path := "/api/v1/conversations/" + ca["conversationId"].(string) + "/messages"
-	wa, wb := f.socket(t, a), f.socket(t, b)
+
 	req := object{"membershipId": ca["membershipId"], "type": "text", "text": "你好 👋", "clientMessageId": uuid.NewString()}
 	first := f.request(t, "POST", path, a, req, 200)
 	if first["seq"] != "1" || first["senderId"] != aid {
@@ -244,13 +255,20 @@ func TestConcurrentRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := svc.Direct(t.Context(), user, peer, uuid.NewString())
+	_, inv, err := svc.Direct(t.Context(), user, peer, uuid.NewString())
+	if err != nil || inv == nil {
+		t.Fatal("missing invitation", err)
+	}
+	if _, err = svc.DecideInvitation(t.Context(), peer, inv.ID, "accept"); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := svc.Direct(t.Context(), user, peer, uuid.NewString())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	for i := range 12 {
-		req := chat.TextRequest{ClientID: uuid.NewString(), Membership: c.Membership, Type: "text", Text: fmt.Sprint(i)}
+		req := chat.MessageRequest{ClientID: uuid.NewString(), Membership: c.Membership, Type: "text", Text: fmt.Sprint(i)}
 		for range 3 {
 			wg.Go(func() {
 				if _, err := svc.Send(t.Context(), user, c.ID, req); err != nil {

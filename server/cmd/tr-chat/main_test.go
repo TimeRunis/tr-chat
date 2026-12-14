@@ -46,7 +46,7 @@ func TestServeAndShutdown(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, listener, db, chat.RegistrationInvite) }()
+	go func() { done <- serve(ctx, listener, db, chat.RegistrationInvite, nil) }()
 	client := http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get("http://" + listener.Addr().String() + "/healthz")
 	if err != nil {

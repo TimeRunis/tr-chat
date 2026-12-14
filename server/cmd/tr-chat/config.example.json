@@ -5,5 +5,16 @@
   "invite": {
     "uses": 1,
     "ttl": "168h"
+  },
+  "files": {
+    "default": "disk",
+    "maxBytes": 26214400,
+    "userQuotaBytes": 1073741824,
+    "maxTransfers": 4,
+    "timeout": "10m",
+    "readyTTL": "24h",
+    "backends": {
+      "disk": { "type": "local", "directory": "attachments" }
+    }
   }
 }

@@ -11,28 +11,6 @@ import (
 	"strings"
 )
 
-const addMember = `-- name: AddMember :exec
-INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,read_seq,created_at)
-VALUES (?,?,?,'member',1,0,?)
-`
-
-type AddMemberParams struct {
-	ConversationID int64
-	UserID         int64
-	MembershipID   string
-	CreatedAt      int64
-}
-
-func (q *Queries) AddMember(ctx context.Context, arg AddMemberParams) error {
-	_, err := q.db.ExecContext(ctx, addMember,
-		arg.ConversationID,
-		arg.UserID,
-		arg.MembershipID,
-		arg.CreatedAt,
-	)
-	return err
-}
-
 const advanceConversation = `-- name: AdvanceConversation :one
 UPDATE conversation SET latest_seq=latest_seq+1,last_activity_at=? WHERE id=? RETURNING latest_seq
 `
@@ -116,7 +94,7 @@ func (q *Queries) ByID(ctx context.Context, id int64) (Message, error) {
 const conversationRows = `-- name: ConversationRows :many
 SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,m.role,
        m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
-       msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at
+       msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at, msg.file_id
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
 LEFT JOIN conversation_member peer ON c.kind='direct' AND peer.conversation_id=c.id AND peer.user_id!=m.user_id
 LEFT JOIN chat_user u ON u.id=peer.user_id
@@ -152,6 +130,7 @@ type ConversationRowsRow struct {
 	ClientMessageID sql.NullString
 	Body            sql.NullString
 	CreatedAt       sql.NullInt64
+	FileID          sql.NullInt64
 }
 
 func (q *Queries) ConversationRows(ctx context.Context, arg ConversationRowsParams) ([]ConversationRowsRow, error) {
@@ -186,6 +165,7 @@ func (q *Queries) ConversationRows(ctx context.Context, arg ConversationRowsPara
 			&i.ClientMessageID,
 			&i.Body,
 			&i.CreatedAt,
+			&i.FileID,
 		); err != nil {
 			return nil, err
 		}
@@ -366,12 +346,12 @@ func (q *Queries) EnqueueRead(ctx context.Context, arg EnqueueReadParams) error 
 	return err
 }
 
-const insertText = `-- name: InsertText :one
-INSERT INTO message(conversation_id,seq,sender_id,membership_id,sender_ordinal,client_message_id,request_digest,kind,body,created_at)
-VALUES (?,?,?,?,?,?,?,'text',?,?) RETURNING id, conversation_id, seq, sender_id, membership_id, sender_ordinal, client_message_id, request_digest, kind, body, file_id, created_at
+const insertMessage = `-- name: InsertMessage :one
+INSERT INTO message(conversation_id,seq,sender_id,membership_id,sender_ordinal,client_message_id,request_digest,kind,body,file_id,created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id, conversation_id, seq, sender_id, membership_id, sender_ordinal, client_message_id, request_digest, kind, body, file_id, created_at
 `
 
-type InsertTextParams struct {
+type InsertMessageParams struct {
 	ConversationID  int64
 	Seq             int64
 	SenderID        int64
@@ -379,12 +359,14 @@ type InsertTextParams struct {
 	SenderOrdinal   int64
 	ClientMessageID string
 	RequestDigest   string
+	Kind            string
 	Body            sql.NullString
+	FileID          sql.NullInt64
 	CreatedAt       int64
 }
 
-func (q *Queries) InsertText(ctx context.Context, arg InsertTextParams) (Message, error) {
-	row := q.db.QueryRowContext(ctx, insertText,
+func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (Message, error) {
+	row := q.db.QueryRowContext(ctx, insertMessage,
 		arg.ConversationID,
 		arg.Seq,
 		arg.SenderID,
@@ -392,7 +374,9 @@ func (q *Queries) InsertText(ctx context.Context, arg InsertTextParams) (Message
 		arg.SenderOrdinal,
 		arg.ClientMessageID,
 		arg.RequestDigest,
+		arg.Kind,
 		arg.Body,
+		arg.FileID,
 		arg.CreatedAt,
 	)
 	var i Message
@@ -549,18 +533,20 @@ func (q *Queries) Older(ctx context.Context, arg OlderParams) ([]Message, error)
 }
 
 const pending = `-- name: Pending :many
-SELECT id, resource_id, event_type, recipient_id, membership_id, created_at
-FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed')
+SELECT id, resource_id, event_type, recipient_id, membership_id, created_at,
+    CAST(coalesce((SELECT i.state FROM conversation_invitation i WHERE i.id=outbox_event.resource_id AND event_type='invitation.changed'),'') AS TEXT) AS invitation_state
+FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed','profile.changed','invitation.changed')
 AND available_at<=? ORDER BY available_at,id LIMIT 32
 `
 
 type PendingRow struct {
-	ID           int64
-	ResourceID   int64
-	EventType    string
-	RecipientID  sql.NullInt64
-	MembershipID sql.NullString
-	CreatedAt    int64
+	ID              int64
+	ResourceID      int64
+	EventType       string
+	RecipientID     sql.NullInt64
+	MembershipID    sql.NullString
+	CreatedAt       int64
+	InvitationState string
 }
 
 func (q *Queries) Pending(ctx context.Context, availableAt int64) ([]PendingRow, error) {
@@ -579,6 +565,7 @@ func (q *Queries) Pending(ctx context.Context, availableAt int64) ([]PendingRow,
 			&i.RecipientID,
 			&i.MembershipID,
 			&i.CreatedAt,
+			&i.InvitationState,
 		); err != nil {
 			return nil, err
 		}

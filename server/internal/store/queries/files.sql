@@ -1,0 +1,41 @@
+-- name: FindUpload :one
+SELECT * FROM attachment WHERE uploader_id=? AND client_upload_id=?;
+
+-- name: StorageUsage :one
+SELECT cast(coalesce(sum(byte_size),0) AS INTEGER) FROM attachment
+WHERE uploader_id=? AND state!='deleted';
+
+-- name: StartUpload :one
+INSERT INTO attachment(uploader_id,conversation_id,membership_id,client_upload_id,storage_config_id,provider,object_ref,
+ original_name,media_type,byte_size,sha256,state,lease_token,lease_until,created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,'uploading',?,?,?) RETURNING *;
+
+-- name: FinishUpload :one
+UPDATE attachment SET state='ready',object_ref=?,expires_at=?,lease_token=NULL,lease_until=NULL
+WHERE id=? AND state='uploading' AND lease_token=? RETURNING *;
+
+-- name: FailUpload :exec
+UPDATE attachment SET state='deleting',lease_token=NULL,lease_until=0
+WHERE id=? AND state='uploading' AND lease_token=?;
+
+-- name: BindAttachment :execrows
+UPDATE attachment SET state='bound',expires_at=NULL
+WHERE id=? AND uploader_id=? AND conversation_id=? AND membership_id=? AND state='ready' AND expires_at>?;
+
+-- name: FileDetails :many
+SELECT id,original_name,media_type,byte_size FROM attachment WHERE state='bound' AND id IN (sqlc.slice('ids'));
+
+-- name: DownloadFile :one
+SELECT a.* FROM attachment a JOIN message msg ON msg.file_id=a.id AND msg.conversation_id=a.conversation_id
+JOIN conversation_member m ON m.conversation_id=msg.conversation_id
+WHERE a.id=? AND a.state='bound' AND m.user_id=? AND m.active=1 AND m.visible_from_seq<=msg.seq;
+
+-- name: ClaimExpiredFile :one
+UPDATE attachment SET state='deleting',lease_until=sqlc.arg(until),lease_token=sqlc.arg(token)
+WHERE id=(SELECT a.id FROM attachment a
+WHERE (a.state='ready' AND a.expires_at<=sqlc.arg(now_ms)) OR (a.state IN ('uploading','deleting') AND a.lease_until<=sqlc.arg(now_ms))
+ORDER BY a.id LIMIT 1) RETURNING *;
+
+-- name: DeleteFileRecord :exec
+UPDATE attachment SET state='deleted',lease_until=NULL,lease_token=NULL
+WHERE id=? AND state='deleting' AND lease_token=?;

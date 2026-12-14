@@ -8,6 +8,26 @@ import (
 	"database/sql"
 )
 
+type Attachment struct {
+	ID              int64
+	UploaderID      int64
+	ConversationID  int64
+	MembershipID    string
+	ClientUploadID  string
+	StorageConfigID string
+	Provider        string
+	ObjectRef       string
+	OriginalName    string
+	MediaType       string
+	ByteSize        sql.NullInt64
+	Sha256          sql.NullString
+	State           string
+	LeaseToken      sql.NullString
+	LeaseUntil      sql.NullInt64
+	ExpiresAt       sql.NullInt64
+	CreatedAt       int64
+}
+
 type Message struct {
 	ID              int64
 	ConversationID  int64

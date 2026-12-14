@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TimeRunis/tr-chat/server/internal/chat"
+	"github.com/TimeRunis/tr-chat/server/internal/storage"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -28,15 +30,19 @@ type API struct {
 	registration chat.RegistrationMode
 	hub          *hub
 	stop         context.CancelFunc
-	stopped      chan struct{}
+	workers      sync.WaitGroup
+	files        *storage.Stores
 }
 
 func New(db *store.DB, mode chat.RegistrationMode) *API {
+	return WithFiles(db, mode, nil)
+}
+func WithFiles(db *store.DB, mode chat.RegistrationMode, files *storage.Stores) *API {
 	if !mode.Valid() {
 		mode = chat.RegistrationClosed
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &API{service: chat.New(db), registration: mode, hub: newHub(), stop: cancel, stopped: make(chan struct{})}
+	a := &API{service: chat.New(db), registration: mode, hub: newHub(), stop: cancel, files: files}
 	r := chi.NewRouter()
 	a.Handler = r
 	r.Use(headers)
@@ -61,29 +67,41 @@ func New(db *store.DB, mode chat.RegistrationMode) *API {
 		r.Post("/session", a.login)
 		r.Get("/session", a.auth(func(w http.ResponseWriter, r *http.Request, s chat.Session) { success(w, s) }))
 		r.Delete("/session", a.auth(a.logout))
+		r.Patch("/users/me", a.auth(a.renameSelf))
+		r.Get("/invitations", a.auth(a.invitations))
+		r.Put("/invitations/{invitation}", a.auth(a.decideInvitation))
 		r.Get("/users", a.auth(a.lookup))
 		r.Post("/conversations", a.auth(a.createConversation))
 		r.Patch("/conversations/{id}", a.auth(a.renameGroup))
 		r.Delete("/conversations/{id}", a.auth(a.dissolveGroup))
 		r.Get("/conversations/{id}/members", a.auth(a.members))
-		r.Post("/conversations/{id}/members", a.auth(a.addMember))
+		r.Post("/conversations/{id}/invitations", a.auth(a.inviteMember))
+		r.Post("/conversations/{id}/leave", a.auth(a.leave))
 		r.Delete("/conversations/{id}/members/{uid}", a.auth(a.removeMember))
 		r.Put("/conversations/{id}/members/{uid}/role", a.auth(a.setRole))
 		r.Get("/conversations", a.auth(a.list))
 		r.Get("/sync/conversations", a.auth(a.progress))
+		if files != nil {
+			r.Post("/conversations/{id}/files", a.auth(a.upload))
+			r.Get("/conversations/{id}/uploads/{upload}", a.auth(a.uploadStatus))
+			r.Get("/files/{file}/content", a.auth(a.download))
+		}
 		r.Get("/conversations/{id}/messages", a.auth(a.history))
 		r.Post("/conversations/{id}/messages", a.auth(a.send))
 		r.Put("/conversations/{id}/read", a.auth(a.read))
 	})
 	r.Get("/ws/v1", a.auth(a.connect))
-	go func() { defer close(a.stopped); a.service.Dispatch(ctx, a.hub.notify) }()
+	a.workers.Go(func() { a.service.Dispatch(ctx, a.hub.notify) })
+	if files != nil {
+		a.workers.Go(func() { a.service.CleanFiles(ctx, files) })
+	}
 	return a
 }
 
 func (a *API) Close() {
 	a.stop()
 	a.hub.shutdown()
-	<-a.stopped
+	a.workers.Wait()
 }
 
 func headers(next http.Handler) http.Handler {
@@ -142,6 +160,16 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 403, "GROUP_FORBIDDEN", "没有该群管理权限")
 	case errors.Is(err, chat.ErrNotFound):
 		problem(w, 404, "NOT_FOUND", "资源不可见")
+	case errors.Is(err, chat.ErrQuota):
+		problem(w, 413, "FILE_QUOTA", "附件总量超出用户配额")
+	case errors.Is(err, chat.ErrStorage):
+		problem(w, 503, "STORAGE_UNAVAILABLE", "附件存储暂时不可用")
+	case errors.Is(err, chat.ErrFile):
+		problem(w, 409, "FILE_STATE_CONFLICT", "文件不可绑定、已过期或已使用")
+	case errors.Is(err, chat.ErrAlreadyMember):
+		problem(w, 409, "ALREADY_MEMBER", "对方已在群内")
+	case errors.Is(err, chat.ErrInvitation):
+		problem(w, 409, "INVITATION_CLOSED", "会话邀请已处理或已失效")
 	case errors.Is(err, chat.ErrConflict):
 		problem(w, 409, "IDEMPOTENCY_CONFLICT", "请求编号已用于其他内容")
 	case errors.Is(err, store.ErrBusy), errors.Is(err, context.DeadlineExceeded):
@@ -275,7 +303,12 @@ func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.
 	var err error
 	switch {
 	case in.Kind == "direct" && in.Title == "" && in.MemberIDs == nil:
-		item, err = a.service.Direct(r.Context(), s.ID, in.PeerID, in.ClientID)
+		var request *chat.Invitation
+		item, request, err = a.service.Direct(r.Context(), s.ID, in.PeerID, in.ClientID)
+		if err == nil && request != nil {
+			success(w, request)
+			return
+		}
 	case in.Kind == "group" && in.PeerID == 0:
 		ids := make([]int64, len(in.MemberIDs))
 		for i, id := range in.MemberIDs {
@@ -357,7 +390,7 @@ func (a *API) send(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		failure(w, chat.ErrInvalid)
 		return
 	}
-	var req chat.TextRequest
+	var req chat.MessageRequest
 	if !decode(w, r, &req) {
 		return
 	}

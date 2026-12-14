@@ -1,6 +1,6 @@
 # TR Chat Light
 
-Go 1.27 单机聊天服务。当前支持自主注册、本机创建账号、设备登录、文本单聊与群聊、群管理、WebSocket 推送、已读进度、历史分页与断线补拉。文件传输仍在规划中。
+Go 1.27 单机聊天服务。当前支持自主注册、本机创建账号、设备登录、昵称修改、私聊申请、邀请入群、退群、群管理、WebSocket 推送、历史分页与断线补拉。文本、图片、视频和普通文件均可在已确认的会话中发送。附件可存入服务器磁盘或 SharePoint Online，详见[文件与存储指南](FILES.md)。
 
 ## 本地运行
 
@@ -26,6 +26,17 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
   "invite": {
     "uses": 1,
     "ttl": "168h"
+  },
+  "files": {
+    "default": "disk",
+    "maxBytes": 26214400,
+    "userQuotaBytes": 1073741824,
+    "maxTransfers": 4,
+    "timeout": "10m",
+    "readyTTL": "24h",
+    "backends": {
+      "disk": { "type": "local", "directory": "attachments" }
+    }
   }
 }
 ```
@@ -39,9 +50,11 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 | `invite.uses` | `invite-create -uses` | TR_CHAT_INVITE_USES | 新邀请码可用次数，正整数 |
 | `invite.ttl` | `invite-create -ttl` | TR_CHAT_INVITE_TTL | 新邀请码有效期，至少 1 秒，例如 30m、24h、168h |
 
+`files` 的大小上限、用户配额、传输并发、超时与存储目标详见[附件配置](FILES.md)。已有配置升级时请补齐模板中的 `files` 对象。
+
 优先级从高到低为命令行、环境变量、配置文件。显式指定的文件不存在、存在未知字段或有效配置值非法时会报错。使用 UTF-8 JSON。Windows 路径可写成 `"D:/ChatData"`。使用 `go run` 时建议指定持久配置文件，如 `go run ./cmd/tr-chat serve -config ./bin/config.json`，避免使用临时构建目录。
 
-**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v4。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v5。原测试私聊需要重新取得同意，确认前的消息不会出现在新加入身份的历史中。升级前请停服并备份配置、数据库和已有的 `invite.key`。
 
 **局域网访问**　默认 `0.0.0.0:8080` 监听所有 IPv4 网卡。用 `ipconfig` 查看服务器在局域网内的 IPv4 地址。假设地址为 `192.168.1.177`，在另一台设备上打开 `http://192.168.1.177:8080/healthz`，确认 `data.status` 为 `ok`。Flutter 的服务器地址填写 `http://192.168.1.177:8080`，WebSocket 使用 `ws://192.168.1.177:8080/ws/v1`。
 
@@ -68,19 +81,37 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 1. POST `/api/v1/session` 提交 account、password 和 deviceName。原生端把返回的 token 放入后续 HTTP 请求和 WebSocket 握手的 Authorization Bearer 头。凭证有效期为 7 天。
 2. 浏览器从同源 HTTPS 页面登录，使用 Secure、HttpOnly 会话 Cookie。登录或 GET `/api/v1/session` 返回的 csrfToken 需通过 X-CSRF-Token 头附在后续写请求中。DELETE 同一地址退出并断开该设备的连接。
 3. 连到 `/ws/v1`，收到 session.ready 后核对会话。服务器推送 message.created 与 read.updated。上行消息统一走 HTTP。
-4. GET `/api/v1/users?account=bob` 查找对方。POST `/api/v1/conversations` 提交 kind 为 direct、peerId 和 clientRequestId。保存返回的 conversationId 和本人的 membershipId。
+4. GET `/api/v1/users?account=bob` 查找对方。POST `/api/v1/conversations` 提交 kind 为 direct、peerId 和 clientRequestId。首次申请待对方确认。只有建立会话后才有本人的 membershipId，详见下方邀请流程。
 5. POST `/api/v1/conversations/{id}/messages` 提交 membershipId、clientMessageId、type 为 text 和 text。正文最多 16 KiB。客户端请求编号采用小写标准 UUID，同一条消息重试沿用原编号。
 6. GET 同一地址取最新页。用 beforeSeq 向前翻页或 afterSeq 向后补齐。两种参数均不含边界，互斥。默认 30 条，上限 100 条。
 7. GET `/api/v1/conversations` 查看会话摘要，GET `/api/v1/sync/conversations` 核对进度。PUT `/api/v1/conversations/{id}/read` 提交 membershipId 和 readSeq。ID、序号和未读数在 JSON 中均为字符串。
 
+## 修改昵称、私聊申请与入群邀请
+
+使用 `PATCH /api/v1/users/me` 提交 `{"displayName":"小林"}`。服务端只允许修改本人昵称，去除首尾空白后须非空，不含控制字符，最多 256 个 UTF-8 字节。返回 `userId` 和 `displayName`。登录账号不变。本人其他设备收到 `profile.changed` 后刷新 `GET /api/v1/session`。共同会话的成员收到 `conversation.changed` 后刷新会话标题或群成员列表。
+
+私聊申请与入群邀请使用同一个收件箱，与注册邀请码相互独立。以下路径均带 `/api/v1` 前缀。
+
+| 操作 | 接口 | 结果 |
+| --- | --- | --- |
+| 发起或打开私聊 | POST `/conversations`，提交 `kind` 为 `direct`、`peerId` 和 `clientRequestId` | 已确认时返回会话摘要。首次申请返回 `state=pending`、`kind`、`invitationId`、`inviteeId` 和 `conversationId`，此时没有 `membershipId` |
+| 邀请入群 | 建群时提交 `memberIds` 或 POST `/conversations/{id}/invitations` | 除创建者外均需本人确认。已有待处理邀请时复用编号，已经在群内返回 409 / ALREADY_MEMBER |
+| 查看本人收到的申请 | GET `/invitations?limit=30` | `items` 按编号升序，含 `invitationId`、`kind`、`state`、`conversationId`、`inviterId`、`inviterName`、`createdAt`。群邀请另有 `title`。下一页传 `cursor=nextCursor`，每页最多 100 条 |
+| 同意或拒绝 | PUT `/invitations/{invitationId}` | 仅受邀人可提交 `{"decision":"accept"}` 或 `{"decision":"decline"}`。同意返回 `accepted` 和本人 `membershipId`，拒绝返回 `declined` |
+
+1. 申请待确认期间，受邀人不能读取该会话的消息或附件。私聊双方均不能发消息或上传。双方同时发起私聊只产生一个待确认申请，仍由 `inviteeId` 对应的用户确认。
+2. 受邀人上线或重连后查询收件箱。`invitation.changed` 事件含 `invitationId` 和 `state`。处理结果会通知双方，客户端收到事件后刷新收件箱和会话列表。同意后双方使用各自的 `membershipId`。
+3. 已拒绝的私聊申请使用原请求编号重试仍返回 `declined`，重新申请使用新编号。相同决定可以重试，冲突的决定或已失效邀请返回 409 / INVITATION_CLOSED。群解散、邀请人退群或被撤销管理员时，相关待处理邀请取消。已退群的人再次加入需要新邀请。
+4. 客户端遇到 `pending` 应显示等待确认，不能直接按会话摘要解析。旧版 `POST /conversations/{id}/members` 直接加人入口已移除。
+
 ## 群聊与权限
 
-新建群时创建者自动成为唯一群主，其他人以普通成员身份加入。管理权限分两级。群主与管理员都能修改群名、添加成员和移除普通成员。**群主独有解散群和任免管理员两项权限。**
+新建群时创建者自动成为唯一群主，其他人同意邀请后以普通成员身份加入。管理权限分两级。群主与管理员都能修改群名、邀请成员和移除普通成员。**群主独有解散群和任免管理员两项权限。**
 
 | 操作 | 群主 owner | 管理员 admin | 普通成员 member |
 | --- | --- | --- | --- |
 | 收发消息、查看本次入群后的历史和成员列表 | 可 | 可 | 可 |
-| 修改群名、添加成员、移除普通成员 | 可 | 可 | 否 |
+| 修改群名、邀请成员、移除普通成员 | 可 | 可 | 否 |
 | 任命或撤销管理员、解散群 | 可 | 否 | 否 |
 | 自行退群 | 需解散群 | 可 | 可 |
 
@@ -90,17 +121,22 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 | 操作 | 方法与路径 | 参数 |
 | --- | --- | --- |
-| 建群 | POST 前缀本身 | kind 取 group，clientRequestId 为 UUID，title 为 1 至 100 个字符，memberIds 为字符串 ID 数组。可先建群再添加成员 |
+| 建群 | POST 前缀本身 | kind 取 group，clientRequestId 为 UUID，title 为 1 至 100 个字符，memberIds 为字符串 ID 数组。可先建群再邀请成员 |
 | 查看成员 | GET `/{id}/members` | 返回 items，包含 userId、displayName、role、membershipId |
 | 修改群名 | PATCH `/{id}` | membershipId、title |
-| 加入成员 | POST `/{id}/members` | membershipId、userId。重复添加保留原角色和进度 |
+| 邀请成员 | POST `/{id}/invitations` | membershipId、userId。返回待确认邀请 |
 | 任免管理员 | PUT `/{id}/members/{uid}/role` | membershipId、role。admin 为任命，member 为撤销 |
-| 移除或退群 | DELETE `/{id}/members/{uid}` | membershipId。uid 为自己时表示退群 |
+| 本人退群 | POST `/{id}/leave` | 提交本人的 membershipId，成功返回 active 为 false |
+| 移除普通成员 | DELETE `/{id}/members/{uid}` | 查询参数 membershipId，uid 为其他成员 |
 | 解散群 | DELETE `/{id}` | membershipId。关闭会话并停用全体成员，保留数据库历史 |
 
 群消息沿用单聊的消息、已读和历史接口。成员或群信息发生变化时，WebSocket 推送 conversation.changed，包含 conversationId、membershipId、active。active 为 true 时刷新摘要和成员列表，为 false 时清除对应加入身份的会话缓存。旧通知不得删除重新入群后产生的新身份。退群再加入会生成新 membershipId，已读位置从新加入时开始。
 
 角色权限不足返回 403 / GROUP_FORBIDDEN，过期或不属于本人的加入身份返回 403 / MEMBERSHIP_INVALID。
+
+## 图片、视频与文件
+
+在同意后的私聊或群聊中，先上传原文件，再发送 `type=file` 的消息。Flutter 和 Vue 3 可通过 `file.mediaType` 选择图片、视频或通用文件展示。完整请求、状态查询、下载鉴权、SharePoint 部署和限制见[文件与存储指南](FILES.md)。
 
 ## 开发与检查
 

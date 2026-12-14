@@ -8,10 +8,6 @@ SELECT id, direct_key, creation_digest, dissolved_at FROM conversation WHERE cre
 -- name: DirectID :one
 SELECT id FROM conversation WHERE direct_key=?;
 
--- name: AddMember :exec
-INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,read_seq,created_at)
-VALUES (?,?,?,'member',1,0,?);
-
 -- name: DisplayName :one
 SELECT display_name FROM chat_user WHERE id=? AND status='active';
 
@@ -21,7 +17,7 @@ SELECT membership_id, visible_from_seq FROM conversation_member WHERE conversati
 -- name: ConversationRows :many
 SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,m.role,
        m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
-       msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at
+       msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at, msg.file_id
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
 LEFT JOIN conversation_member peer ON c.kind='direct' AND peer.conversation_id=c.id AND peer.user_id!=m.user_id
 LEFT JOIN chat_user u ON u.id=peer.user_id
@@ -46,9 +42,9 @@ UPDATE conversation SET latest_seq=latest_seq+1,last_activity_at=? WHERE id=? RE
 -- name: AdvanceSender :one
 UPDATE conversation_member SET sent_count=sent_count+1 WHERE conversation_id=? AND user_id=? RETURNING sent_count;
 
--- name: InsertText :one
-INSERT INTO message(conversation_id,seq,sender_id,membership_id,sender_ordinal,client_message_id,request_digest,kind,body,created_at)
-VALUES (?,?,?,?,?,?,?,'text',?,?) RETURNING *;
+-- name: InsertMessage :one
+INSERT INTO message(conversation_id,seq,sender_id,membership_id,sender_ordinal,client_message_id,request_digest,kind,body,file_id,created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *;
 
 -- name: Older :many
 SELECT msg.* FROM message msg WHERE msg.conversation_id=sqlc.arg(conversation_id) AND msg.seq>=sqlc.arg(start_seq) AND msg.seq<sqlc.arg(before_seq)
@@ -85,8 +81,9 @@ INSERT INTO outbox_event(event_type,resource_id,recipient_id,membership_id,avail
 VALUES ('read.updated',?,?,?,?,?);
 
 -- name: Pending :many
-SELECT id, resource_id, event_type, recipient_id, membership_id, created_at
-FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed')
+SELECT id, resource_id, event_type, recipient_id, membership_id, created_at,
+    CAST(coalesce((SELECT i.state FROM conversation_invitation i WHERE i.id=outbox_event.resource_id AND event_type='invitation.changed'),'') AS TEXT) AS invitation_state
+FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed','profile.changed','invitation.changed')
 AND available_at<=? ORDER BY available_at,id LIMIT 32;
 
 -- name: ByID :one

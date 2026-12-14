@@ -22,8 +22,8 @@ func TestOpenAndRollback(t *testing.T) {
 		t.Fatal(mode, err)
 	}
 	for sql, want := range map[string]int{
-		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 4, "PRAGMA query_only": 1,
-		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 8,
+		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 5, "PRAGMA query_only": 1,
+		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 9,
 	} {
 		var n int
 		if err = db.read.QueryRow(sql).Scan(&n); err != nil || n != want {
@@ -91,13 +91,10 @@ func TestUpgradePreservesDirectChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	state, err := db.Read.ReadState(ctx, query.ReadStateParams{ConversationID: 1, UserID: 2})
-	if err != nil || state.MembershipID != "second" || state.ReadSeq != 1 || state.LatestSeq != 1 {
-		t.Fatal(state, err)
-	}
-	peer, err := db.Read.ReadState(ctx, query.ReadStateParams{ConversationID: 1, UserID: 1})
-	if err != nil || peer.SentCount != 1 || peer.MembershipID != "first" {
-		t.Fatal(peer, err)
+	// Previous test data had no recorded consent. Both sides must opt in again.
+	var count int
+	if err := db.read.QueryRow("SELECT count(*) FROM conversation_member WHERE conversation_id=1 AND active=0").Scan(&count); err != nil || count != 2 {
+		t.Fatal(count, err)
 	}
 	msg, err := db.Read.ByID(ctx, 1)
 	if err != nil || msg.Body.String != "原有单聊" {

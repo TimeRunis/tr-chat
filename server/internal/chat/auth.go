@@ -194,3 +194,28 @@ func (s *Service) Lookup(ctx context.Context, account string) (User, error) {
 	}
 	return User{row.ID, row.DisplayName}, err
 }
+
+func (s *Service) RenameSelf(ctx context.Context, uid int64, name string) (User, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 256 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return User{}, ErrInvalid
+	}
+	err := s.db.Write(ctx, func(q *query.Queries) error {
+		old, err := q.DisplayName(ctx, uid)
+		if err != nil || old == name {
+			return err
+		}
+		if err = q.SetDisplayName(ctx, query.SetDisplayNameParams{ID: uid, DisplayName: name}); err != nil {
+			return err
+		}
+		now := time.Now().UnixMilli()
+		if err = q.NotifyProfile(ctx, query.NotifyProfileParams{Uid: uid, Ts: now}); err != nil {
+			return err
+		}
+		return q.NotifyRosterChange(ctx, query.NotifyRosterChangeParams{Uid: uid, Ts: now})
+	})
+	if err == nil {
+		s.signal()
+	}
+	return User{ID: uid, Name: name}, err
+}

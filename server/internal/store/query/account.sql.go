@@ -107,6 +107,38 @@ func (q *Queries) NewSession(ctx context.Context, arg NewSessionParams) (int64, 
 	return id, err
 }
 
+const notifyProfile = `-- name: NotifyProfile :exec
+INSERT INTO outbox_event(event_type,resource_id,recipient_id,available_at,created_at)
+VALUES ('profile.changed',?1,?1,?2,?2)
+`
+
+type NotifyProfileParams struct {
+	Uid int64
+	Ts  int64
+}
+
+func (q *Queries) NotifyProfile(ctx context.Context, arg NotifyProfileParams) error {
+	_, err := q.db.ExecContext(ctx, notifyProfile, arg.Uid, arg.Ts)
+	return err
+}
+
+const notifyRosterChange = `-- name: NotifyRosterChange :exec
+INSERT INTO outbox_event(event_type,resource_id,recipient_id,membership_id,available_at,created_at)
+SELECT 'conversation.changed',m.conversation_id,m.user_id,m.membership_id,?1,?1
+FROM conversation_member self JOIN conversation_member m ON self.conversation_id=m.conversation_id
+WHERE self.user_id=?2 AND self.active=1 AND m.active=1
+`
+
+type NotifyRosterChangeParams struct {
+	Ts  int64
+	Uid int64
+}
+
+func (q *Queries) NotifyRosterChange(ctx context.Context, arg NotifyRosterChangeParams) error {
+	_, err := q.db.ExecContext(ctx, notifyRosterChange, arg.Ts, arg.Uid)
+	return err
+}
+
 const revoke = `-- name: Revoke :exec
 UPDATE device_session SET revoked_at=? WHERE id=? AND revoked_at IS NULL
 `
@@ -118,6 +150,20 @@ type RevokeParams struct {
 
 func (q *Queries) Revoke(ctx context.Context, arg RevokeParams) error {
 	_, err := q.db.ExecContext(ctx, revoke, arg.RevokedAt, arg.ID)
+	return err
+}
+
+const setDisplayName = `-- name: SetDisplayName :exec
+UPDATE chat_user SET display_name=? WHERE id=? AND status='active'
+`
+
+type SetDisplayNameParams struct {
+	DisplayName string
+	ID          int64
+}
+
+func (q *Queries) SetDisplayName(ctx context.Context, arg SetDisplayNameParams) error {
+	_, err := q.db.ExecContext(ctx, setDisplayName, arg.DisplayName, arg.ID)
 	return err
 }
 

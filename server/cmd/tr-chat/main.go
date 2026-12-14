@@ -20,6 +20,7 @@ import (
 
 	"github.com/TimeRunis/tr-chat/server/internal/chat"
 	"github.com/TimeRunis/tr-chat/server/internal/httpapi"
+	"github.com/TimeRunis/tr-chat/server/internal/storage"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/gofrs/flock"
 	"golang.org/x/term"
@@ -147,12 +148,16 @@ func runWithOutput(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("此数据目录已有服务在运行")
 	}
 	defer lock.Close()
+	files, err := storage.New(cfg.Files, db.DataDir())
+	if err != nil {
+		return fmt.Errorf("附件配置错误: %w", err)
+	}
 	ln, err := listen(cfg.Addr)
 	if err != nil {
 		return err
 	}
 	slog.Info("已加载配置", "config", file, "data", cfg.DataDir)
-	return serve(ctx, ln, db, chat.RegistrationMode(cfg.Registration))
+	return serve(ctx, ln, db, chat.RegistrationMode(cfg.Registration), files)
 }
 
 func listen(addr string) (net.Listener, error) {
@@ -210,8 +215,8 @@ func readSecret(prompt string) (string, error) {
 	return "", errors.New("请从标准输入提供一行" + prompt)
 }
 
-func serve(ctx context.Context, ln net.Listener, db *store.DB, mode chat.RegistrationMode) error {
-	api := httpapi.New(db, mode)
+func serve(ctx context.Context, ln net.Listener, db *store.DB, mode chat.RegistrationMode, files *storage.Stores) error {
+	api := httpapi.WithFiles(db, mode, files)
 	defer api.Close()
 	server := &http.Server{Handler: api, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	result := make(chan error, 1)

@@ -16,15 +16,17 @@ import (
 	"time"
 
 	"github.com/TimeRunis/tr-chat/server/internal/chat"
+	"github.com/TimeRunis/tr-chat/server/internal/storage"
 )
 
 //go:embed config.example.json
 var configTemplate []byte
 
 type config struct {
-	Addr         string `json:"addr"`
-	DataDir      string `json:"dataDir"`
-	Registration string `json:"registration"`
+	Files        storage.Config `json:"files"`
+	Addr         string         `json:"addr"`
+	DataDir      string         `json:"dataDir"`
+	Registration string         `json:"registration"`
 	Invite       struct {
 		Uses int64  `json:"uses"`
 		TTL  string `json:"ttl"`
