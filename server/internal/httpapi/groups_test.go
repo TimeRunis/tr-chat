@@ -31,7 +31,7 @@ func TestGroupLifecycle(t *testing.T) {
 	member, mt := f.user(t, "member")
 	outsider, xt := f.user(t, "outside")
 	adminWS := f.socket(t, at)
-	req := object{"kind": "group", "clientRequestId": uuid.NewString(), "title": " 仲夏夜 ", "memberIds": []string{admin, member, member, owner}}
+	req := object{"kind": "group", "clientRequestId": uuid.NewString(), "title": " 仲夏夜 ", "memberIds": []string{admin, member, member, owner}, "historyPolicy": object{"mode": "none"}}
 	created := f.request(t, "POST", conversations, ot, req, 200)
 	cid := created["conversationId"].(string)
 	oid := created["membershipId"].(string)
@@ -87,7 +87,7 @@ func TestGroupLifecycle(t *testing.T) {
 		t.Helper()
 		return f.request(t, "POST", messages, token, object{"clientMessageId": uuid.NewString(), "membershipId": actor, "type": "text", "text": text}, status)
 	}
-	// The only privileges reserved to the owner are role changes and dissolution.
+	// Only the owner may change roles, set history visibility or dissolve the group.
 	setRole(mt, mid, member, "admin", 403)
 	setRole(ot, oid, owner, "member", 403)
 	setRole(ot, oid, admin, "owner", 400)
@@ -210,12 +210,17 @@ func TestGroupsAreIsolatedFromDirects(t *testing.T) {
 	if got := f.request(t, "GET", conversations, token, nil, 200)["items"].([]any); len(got) != 0 {
 		t.Fatal("partial group creation", got)
 	}
+	f.request(t, "POST", conversations, token, object{"kind": "direct", "peerId": peer, "clientRequestId": id, "historyPolicy": object{"mode": "all"}}, 400)
 	direct := f.request(t, "POST", conversations, token, object{"kind": "direct", "peerId": peer, "clientRequestId": id}, 200)
 	f.decide(t, peerToken, direct, "accept", 200)
 	direct = f.request(t, "GET", conversations, token, nil, 200)["items"].([]any)[0].(object)
 	req["memberIds"] = []string{peer}
 	f.request(t, "POST", conversations, token, req, 409)
 	path := conversations + "/" + direct["conversationId"].(string)
+	if _, exists := direct["historyPolicy"]; exists {
+		t.Fatal("direct conversation has group settings", direct)
+	}
+	f.request(t, "PUT", path+"/history-policy", token, object{"membershipId": direct["membershipId"], "historyPolicy": object{"mode": "all"}}, 403)
 	f.request(t, "GET", path+"/members", token, nil, 404)
 	f.request(t, "DELETE", path+"?membershipId="+direct["membershipId"].(string), token, nil, 403)
 	f.request(t, "PUT", path+"/members/"+peer+"/role", token, object{"membershipId": direct["membershipId"], "role": "admin"}, 403)

@@ -78,7 +78,7 @@ func (s *Service) dispatchBatch(ctx context.Context, notify Notify) (bool, error
 		if err != nil {
 			return false, err
 		}
-		recipients, err := s.db.Read.Recipients(ctx, query.RecipientsParams{ConversationID: m.ConversationID, VisibleFromSeq: m.Seq, ExpiresAt: time.Now().UnixMilli()})
+		recipients, err := s.db.Read.Recipients(ctx, query.RecipientsParams{ConversationID: m.ConversationID, MessageSeq: m.Seq, ExpiresAt: time.Now().UnixMilli()})
 		if err != nil {
 			return false, err
 		}

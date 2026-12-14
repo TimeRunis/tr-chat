@@ -92,7 +92,7 @@ func (q *Queries) ByID(ctx context.Context, id int64) (Message, error) {
 }
 
 const conversationRows = `-- name: ConversationRows :many
-SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,m.role,
+SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,c.history_limit,m.membership_id,m.visible_from_seq,m.role,
        m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
        msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at, msg.file_id
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
@@ -118,6 +118,7 @@ type ConversationRowsRow struct {
 	Kind            string
 	LatestSeq       int64
 	LastActivityAt  int64
+	HistoryLimit    sql.NullInt64
 	MembershipID    string
 	VisibleFromSeq  int64
 	Role            string
@@ -153,6 +154,7 @@ func (q *Queries) ConversationRows(ctx context.Context, arg ConversationRowsPara
 			&i.Kind,
 			&i.LatestSeq,
 			&i.LastActivityAt,
+			&i.HistoryLimit,
 			&i.MembershipID,
 			&i.VisibleFromSeq,
 			&i.Role,
@@ -610,7 +612,7 @@ func (q *Queries) PriorMessage(ctx context.Context, arg PriorMessageParams) (Mes
 }
 
 const progress = `-- name: Progress :many
-SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,m.role
+SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,c.history_limit,m.role
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
 WHERE m.user_id=? AND m.active=1 AND m.conversation_id>? AND c.dissolved_at IS NULL
 ORDER BY m.conversation_id LIMIT ?
@@ -632,6 +634,7 @@ type ProgressRow struct {
 	SentAtRead     int64
 	Kind           string
 	Title          sql.NullString
+	HistoryLimit   sql.NullInt64
 	Role           string
 }
 
@@ -654,6 +657,7 @@ func (q *Queries) Progress(ctx context.Context, arg ProgressParams) ([]ProgressR
 			&i.SentAtRead,
 			&i.Kind,
 			&i.Title,
+			&i.HistoryLimit,
 			&i.Role,
 		); err != nil {
 			return nil, err
@@ -705,13 +709,14 @@ const recipients = `-- name: Recipients :many
 SELECT m.user_id,m.membership_id, s.id AS device_id
 FROM conversation_member m JOIN device_session s ON s.user_id=m.user_id
 JOIN chat_user u ON u.id=m.user_id
-WHERE m.conversation_id=? AND m.active=1 AND m.visible_from_seq<=?
-AND u.status='active' AND s.revoked_at IS NULL AND s.expires_at>?
+WHERE m.conversation_id=?1 AND m.active=1 AND m.joined_seq<?2
+AND m.visible_from_seq<=?2
+AND u.status='active' AND s.revoked_at IS NULL AND s.expires_at>?3
 `
 
 type RecipientsParams struct {
 	ConversationID int64
-	VisibleFromSeq int64
+	MessageSeq     int64
 	ExpiresAt      int64
 }
 
@@ -722,7 +727,7 @@ type RecipientsRow struct {
 }
 
 func (q *Queries) Recipients(ctx context.Context, arg RecipientsParams) ([]RecipientsRow, error) {
-	rows, err := q.db.QueryContext(ctx, recipients, arg.ConversationID, arg.VisibleFromSeq, arg.ExpiresAt)
+	rows, err := q.db.QueryContext(ctx, recipients, arg.ConversationID, arg.MessageSeq, arg.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}

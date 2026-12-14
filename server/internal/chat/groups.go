@@ -40,10 +40,39 @@ func groupTitle(title string) (sql.NullString, error) {
 	return sql.NullString{String: title, Valid: true}, nil
 }
 
-func join(ctx context.Context, q *query.Queries, cid, uid, latest int64, role string) error {
+type HistoryPolicy struct {
+	Mode  string `json:"mode"`
+	Count *int32 `json:"count,omitempty"`
+}
+
+func (p HistoryPolicy) limit() (sql.NullInt64, error) {
+	switch {
+	case p.Mode == "all" && p.Count == nil:
+		return sql.NullInt64{}, nil
+	case p.Mode == "none" && p.Count == nil:
+		return sql.NullInt64{Valid: true}, nil
+	case p.Mode == "last" && p.Count != nil && *p.Count > 0:
+		return sql.NullInt64{Int64: int64(*p.Count), Valid: true}, nil
+	default:
+		return sql.NullInt64{}, ErrInvalid
+	}
+}
+
+func historyPolicy(limit sql.NullInt64) *HistoryPolicy {
+	if !limit.Valid {
+		return &HistoryPolicy{Mode: "all"}
+	}
+	if limit.Int64 == 0 {
+		return &HistoryPolicy{Mode: "none"}
+	}
+	count := int32(limit.Int64)
+	return &HistoryPolicy{Mode: "last", Count: &count}
+}
+
+func join(ctx context.Context, q *query.Queries, cid, uid, latest, visibleFrom int64, role string) error {
 	return q.JoinGroup(ctx, query.JoinGroupParams{
 		ConversationID: cid, UserID: uid, MembershipID: uuid.NewString(), Role: role,
-		VisibleFromSeq: latest + 1, ReadSeq: latest, CreatedAt: time.Now().UnixMilli(),
+		VisibleFromSeq: visibleFrom, LatestSeq: latest, CreatedAt: time.Now().UnixMilli(),
 	})
 }
 
@@ -51,7 +80,7 @@ func changed(ctx context.Context, q *query.Queries, cid int64) error {
 	return q.EnqueueGroupChanges(ctx, query.EnqueueGroupChangesParams{Cid: cid, EventTime: time.Now().UnixMilli()})
 }
 
-func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name string, memberIDs []int64) (Summary, error) {
+func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name string, memberIDs []int64, policy *HistoryPolicy) (Summary, error) {
 	title, err := groupTitle(name)
 	if err != nil || !validUUID(requestID) {
 		return Summary{}, ErrInvalid
@@ -62,11 +91,22 @@ func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name st
 	if ids[0] < 1 {
 		return Summary{}, ErrInvalid
 	}
-	// Keep the creation fingerprint independent of later edits to the group.
+	var limit sql.NullInt64
+	if policy != nil {
+		limit, err = policy.limit()
+		if err != nil {
+			return Summary{}, err
+		}
+		// An explicit default and an omitted policy have the same fingerprint.
+		if !limit.Valid {
+			policy = nil
+		}
+	}
 	canonical, err := json.Marshal(struct {
 		Title   string
 		Members []int64
-	}{title.String, ids})
+		History *HistoryPolicy `json:",omitempty"`
+	}{title.String, ids, policy})
 	if err != nil {
 		return Summary{}, err
 	}
@@ -94,13 +134,13 @@ func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name st
 		}
 		now := time.Now().UnixMilli()
 		cid, err = q.CreateGroup(ctx, query.CreateGroupParams{
-			Title: title, CreatorID: uid, ClientRequestID: requestID,
+			Title: title, CreatorID: uid, ClientRequestID: requestID, HistoryLimit: limit,
 			CreationDigest: sql.NullString{String: fingerprint, Valid: true}, CreatedAt: now, LastActivityAt: now,
 		})
 		if err != nil {
 			return err
 		}
-		if err := join(ctx, q, cid, uid, 0, Owner); err != nil {
+		if err := join(ctx, q, cid, uid, 0, 1, Owner); err != nil {
 			return err
 		}
 		for _, id := range ids {
@@ -144,7 +184,6 @@ func (s *Service) Members(ctx context.Context, uid, cid int64) (Page[GroupMember
 }
 
 // Validate the actor inside the same serialized transaction as the mutation.
-// Only role changes and dissolution require ownership.
 type groupAction int
 
 const (
@@ -153,6 +192,7 @@ const (
 	removeMember
 	leaveGroup
 	setRole
+	setHistoryPolicy
 	dissolveGroup
 )
 
@@ -173,7 +213,7 @@ func (s *Service) editGroup(ctx context.Context, uid, cid int64, membership stri
 			return ErrMember
 		}
 		switch action {
-		case setRole, dissolveGroup:
+		case setRole, setHistoryPolicy, dissolveGroup:
 			if actor.Role != Owner {
 				return ErrForbidden
 			}
@@ -203,6 +243,26 @@ func (s *Service) Rename(ctx context.Context, uid, cid int64, membership, name s
 	}
 	err = s.editGroup(ctx, uid, cid, membership, renameGroup, func(q *query.Queries, _ query.GroupActorRow) error {
 		if err := q.RenameGroup(ctx, query.RenameGroupParams{ID: cid, Title: title}); err != nil {
+			return err
+		}
+		return changed(ctx, q, cid)
+	})
+	if err != nil {
+		return Summary{}, err
+	}
+	return s.summary(ctx, uid, cid)
+}
+
+func (s *Service) SetHistoryPolicy(ctx context.Context, uid, cid int64, membership string, policy HistoryPolicy) (Summary, error) {
+	limit, err := policy.limit()
+	if err != nil {
+		return Summary{}, err
+	}
+	err = s.editGroup(ctx, uid, cid, membership, setHistoryPolicy, func(q *query.Queries, actor query.GroupActorRow) error {
+		if actor.HistoryLimit == limit {
+			return nil
+		}
+		if err := q.SetGroupHistory(ctx, query.SetGroupHistoryParams{ID: cid, HistoryLimit: limit}); err != nil {
 			return err
 		}
 		return changed(ctx, q, cid)

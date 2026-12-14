@@ -18,6 +18,22 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+func (a *API) groupFiles(w http.ResponseWriter, r *http.Request, s chat.Session) {
+	cid := number(chi.URLParam(r, "id"), 0)
+	q := r.URL.Query()
+	cursor, limit := number(q.Get("cursor"), 0), number(q.Get("limit"), 30)
+	if q.Has("cursor") && cursor <= 0 {
+		failure(w, chat.ErrInvalid)
+		return
+	}
+	page, err := a.service.GroupFiles(r.Context(), s.ID, cid, q.Get("category"), cursor, limit)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, page)
+}
+
 func (a *API) transfer(w http.ResponseWriter, r *http.Request, fn func(context.Context)) {
 	if !a.files.Acquire() {
 		failure(w, store.ErrBusy)

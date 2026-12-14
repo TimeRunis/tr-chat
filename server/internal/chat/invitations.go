@@ -115,6 +115,7 @@ func (s *Service) DecideInvitation(ctx context.Context, uid, id int64, decision 
 			if err := activeUser(ctx, q, r.InviterID); err != nil {
 				return err
 			}
+			visibleFrom := r.LatestSeq + 1
 			if r.Kind == "group" {
 				actor, err := q.GroupActor(ctx, query.GroupActorParams{ConversationID: r.ConversationID, UserID: r.InviterID})
 				if errors.Is(err, sql.ErrNoRows) {
@@ -126,10 +127,15 @@ func (s *Service) DecideInvitation(ctx context.Context, uid, id int64, decision 
 				if actor.Role != Owner && actor.Role != Admin {
 					return ErrInvitation
 				}
-			} else if err := join(ctx, q, r.ConversationID, r.InviterID, r.LatestSeq, Member); err != nil {
+				// Freeze access on acceptance. Historical messages never start unread.
+				visibleFrom = 1
+				if actor.HistoryLimit.Valid {
+					visibleFrom = max(1, r.LatestSeq-actor.HistoryLimit.Int64+1)
+				}
+			} else if err := join(ctx, q, r.ConversationID, r.InviterID, r.LatestSeq, visibleFrom, Member); err != nil {
 				return err
 			}
-			if err := join(ctx, q, r.ConversationID, uid, r.LatestSeq, Member); err != nil {
+			if err := join(ctx, q, r.ConversationID, uid, r.LatestSeq, visibleFrom, Member); err != nil {
 				return err
 			}
 			member, err := groupMember(ctx, q, r.ConversationID, uid)

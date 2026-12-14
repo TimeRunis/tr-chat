@@ -27,8 +27,8 @@ func (q *Queries) ChangeGroupRole(ctx context.Context, arg ChangeGroupRoleParams
 }
 
 const createGroup = `-- name: CreateGroup :one
-INSERT INTO conversation(kind,title,creator_id,client_request_id,creation_digest,created_at,last_activity_at)
-VALUES ('group',?,?,?,?,?,?) RETURNING id
+INSERT INTO conversation(kind,title,creator_id,client_request_id,creation_digest,created_at,last_activity_at,history_limit)
+VALUES ('group',?,?,?,?,?,?,?) RETURNING id
 `
 
 type CreateGroupParams struct {
@@ -38,6 +38,7 @@ type CreateGroupParams struct {
 	CreationDigest  sql.NullString
 	CreatedAt       int64
 	LastActivityAt  int64
+	HistoryLimit    sql.NullInt64
 }
 
 func (q *Queries) CreateGroup(ctx context.Context, arg CreateGroupParams) (int64, error) {
@@ -48,6 +49,7 @@ func (q *Queries) CreateGroup(ctx context.Context, arg CreateGroupParams) (int64
 		arg.CreationDigest,
 		arg.CreatedAt,
 		arg.LastActivityAt,
+		arg.HistoryLimit,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -94,7 +96,7 @@ func (q *Queries) EnqueueGroupChanges(ctx context.Context, arg EnqueueGroupChang
 }
 
 const groupActor = `-- name: GroupActor :one
-SELECT m.role,m.membership_id,c.latest_seq
+SELECT m.role,m.membership_id,m.visible_from_seq,c.history_limit
 FROM conversation_member m JOIN conversation c ON c.id=m.conversation_id
 WHERE m.conversation_id=? AND m.user_id=? AND m.active=1
 AND c.kind='group' AND c.dissolved_at IS NULL
@@ -106,15 +108,21 @@ type GroupActorParams struct {
 }
 
 type GroupActorRow struct {
-	Role         string
-	MembershipID string
-	LatestSeq    int64
+	Role           string
+	MembershipID   string
+	VisibleFromSeq int64
+	HistoryLimit   sql.NullInt64
 }
 
 func (q *Queries) GroupActor(ctx context.Context, arg GroupActorParams) (GroupActorRow, error) {
 	row := q.db.QueryRowContext(ctx, groupActor, arg.ConversationID, arg.UserID)
 	var i GroupActorRow
-	err := row.Scan(&i.Role, &i.MembershipID, &i.LatestSeq)
+	err := row.Scan(
+		&i.Role,
+		&i.MembershipID,
+		&i.VisibleFromSeq,
+		&i.HistoryLimit,
+	)
 	return i, err
 }
 
@@ -201,11 +209,12 @@ func (q *Queries) GroupRoster(ctx context.Context, arg GroupRosterParams) ([]Gro
 }
 
 const joinGroup = `-- name: JoinGroup :exec
-INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,read_seq,created_at)
-VALUES (?,?,?,?,?,?,?)
+INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,joined_seq,read_seq,created_at)
+VALUES (?1,?2,?3,?4,
+        ?5,?6,?6,?7)
 ON CONFLICT(conversation_id,user_id) DO UPDATE SET
     membership_id=excluded.membership_id,role=excluded.role,active=1,
-    visible_from_seq=excluded.visible_from_seq,read_seq=excluded.read_seq,
+    visible_from_seq=excluded.visible_from_seq,joined_seq=excluded.joined_seq,read_seq=excluded.read_seq,
     sent_count=0,sent_at_read=0,created_at=excluded.created_at
 WHERE conversation_member.active=0
 `
@@ -216,7 +225,7 @@ type JoinGroupParams struct {
 	MembershipID   string
 	Role           string
 	VisibleFromSeq int64
-	ReadSeq        int64
+	LatestSeq      int64
 	CreatedAt      int64
 }
 
@@ -227,7 +236,7 @@ func (q *Queries) JoinGroup(ctx context.Context, arg JoinGroupParams) error {
 		arg.MembershipID,
 		arg.Role,
 		arg.VisibleFromSeq,
-		arg.ReadSeq,
+		arg.LatestSeq,
 		arg.CreatedAt,
 	)
 	return err
@@ -259,5 +268,19 @@ type RenameGroupParams struct {
 
 func (q *Queries) RenameGroup(ctx context.Context, arg RenameGroupParams) error {
 	_, err := q.db.ExecContext(ctx, renameGroup, arg.Title, arg.ID)
+	return err
+}
+
+const setGroupHistory = `-- name: SetGroupHistory :exec
+UPDATE conversation SET history_limit=? WHERE id=? AND kind='group' AND dissolved_at IS NULL
+`
+
+type SetGroupHistoryParams struct {
+	HistoryLimit sql.NullInt64
+	ID           int64
+}
+
+func (q *Queries) SetGroupHistory(ctx context.Context, arg SetGroupHistoryParams) error {
+	_, err := q.db.ExecContext(ctx, setGroupHistory, arg.HistoryLimit, arg.ID)
 	return err
 }

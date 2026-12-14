@@ -267,6 +267,88 @@ func (q *Queries) FinishUpload(ctx context.Context, arg FinishUploadParams) (Att
 	return i, err
 }
 
+const groupFiles = `-- name: GroupFiles :many
+WITH files AS (
+    SELECT msg.id AS message_id,msg.seq,msg.sender_id,msg.created_at,u.display_name,
+           a.id AS file_id,a.original_name,a.byte_size,a.media_type,
+           CAST(CASE WHEN a.media_type LIKE 'image/%' THEN 'image'
+                     WHEN a.media_type LIKE 'video/%' THEN 'video'
+                     ELSE 'file' END AS TEXT) AS category
+    FROM message msg
+    JOIN attachment a ON a.id=msg.file_id AND a.conversation_id=msg.conversation_id
+    JOIN chat_user u ON u.id=msg.sender_id
+    WHERE msg.conversation_id=?3 AND msg.file_id IS NOT NULL AND a.state='bound'
+      AND msg.seq>=?4 AND msg.seq<?5
+      AND EXISTS (SELECT 1 FROM conversation_member m WHERE m.conversation_id=?3
+                  AND m.membership_id=?6 AND m.active=1)
+)
+SELECT message_id, seq, sender_id, created_at, display_name, file_id, original_name, byte_size, media_type, category FROM files WHERE CAST(?1 AS TEXT)='all' OR category=?1
+ORDER BY seq DESC LIMIT ?2
+`
+
+type GroupFilesParams struct {
+	Filter           string
+	PageSize         int64
+	Cid              int64
+	StartSeq         int64
+	BeforeSeq        int64
+	ViewerMembership string
+}
+
+type GroupFilesRow struct {
+	MessageID    int64
+	Seq          int64
+	SenderID     int64
+	CreatedAt    int64
+	DisplayName  string
+	FileID       int64
+	OriginalName string
+	ByteSize     sql.NullInt64
+	MediaType    string
+	Category     string
+}
+
+func (q *Queries) GroupFiles(ctx context.Context, arg GroupFilesParams) ([]GroupFilesRow, error) {
+	rows, err := q.db.QueryContext(ctx, groupFiles,
+		arg.Filter,
+		arg.PageSize,
+		arg.Cid,
+		arg.StartSeq,
+		arg.BeforeSeq,
+		arg.ViewerMembership,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GroupFilesRow{}
+	for rows.Next() {
+		var i GroupFilesRow
+		if err := rows.Scan(
+			&i.MessageID,
+			&i.Seq,
+			&i.SenderID,
+			&i.CreatedAt,
+			&i.DisplayName,
+			&i.FileID,
+			&i.OriginalName,
+			&i.ByteSize,
+			&i.MediaType,
+			&i.Category,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const startUpload = `-- name: StartUpload :one
 INSERT INTO attachment(uploader_id,conversation_id,membership_id,client_upload_id,storage_config_id,provider,object_ref,
  original_name,media_type,byte_size,sha256,state,lease_token,lease_until,created_at)

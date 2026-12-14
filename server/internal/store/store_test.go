@@ -22,7 +22,7 @@ func TestOpenAndRollback(t *testing.T) {
 		t.Fatal(mode, err)
 	}
 	for sql, want := range map[string]int{
-		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 5, "PRAGMA query_only": 1,
+		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 6, "PRAGMA query_only": 1,
 		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 9,
 	} {
 		var n int
@@ -121,9 +121,10 @@ func TestUpgradeFromV2PreservesGroupAndSession(t *testing.T) {
 	if _, err = db.Exec(`
 	INSERT INTO chat_user(account_key,display_name,password_hash,created_at) VALUES ('alice','Alice','unused',1);
 	INSERT INTO device_session(user_id,token_digest,device_name,expires_at,created_at) VALUES (1,'old-digest','phone',99,1);
-	INSERT INTO conversation(kind,title,creator_id,client_request_id,last_activity_at,created_at) VALUES ('group','群聊',1,'request',2,1);
+	INSERT INTO chat_user(account_key,display_name,password_hash,created_at) VALUES ('bob','Bob','unused',1);
+	INSERT INTO conversation(kind,title,creator_id,client_request_id,last_activity_at,created_at,latest_seq) VALUES ('group','群聊',1,'request',2,1,8);
 	INSERT INTO conversation_member(conversation_id,user_id,role,membership_id,visible_from_seq,read_seq,created_at)
-	VALUES (1,1,'owner','old-member',1,0,1);
+	VALUES (1,1,'owner','old-member',1,0,1),(1,2,'member','later-member',5,7,2);
 	PRAGMA user_version=2;`); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +144,10 @@ func TestUpgradeFromV2PreservesGroupAndSession(t *testing.T) {
 	actor, err := current.Read.GroupActor(ctx, query.GroupActorParams{ConversationID: 1, UserID: session.UserID})
 	if err != nil || actor.Role != "owner" || actor.MembershipID != "old-member" {
 		t.Fatal(actor, err)
+	}
+	var visible, joined, read int64
+	if err := current.read.QueryRow("SELECT visible_from_seq,joined_seq,read_seq FROM conversation_member WHERE user_id=2").Scan(&visible, &joined, &read); err != nil || visible != 5 || joined != 4 || read != 7 || actor.HistoryLimit.Valid {
+		t.Fatal("incorrect history migration", visible, joined, read, actor.HistoryLimit, err)
 	}
 	if invites, err := current.Read.ListInvites(ctx); err != nil || len(invites) != 0 {
 		t.Fatal(invites, err)

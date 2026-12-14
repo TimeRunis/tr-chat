@@ -1,9 +1,9 @@
 -- name: CreateGroup :one
-INSERT INTO conversation(kind,title,creator_id,client_request_id,creation_digest,created_at,last_activity_at)
-VALUES ('group',?,?,?,?,?,?) RETURNING id;
+INSERT INTO conversation(kind,title,creator_id,client_request_id,creation_digest,created_at,last_activity_at,history_limit)
+VALUES ('group',?,?,?,?,?,?,?) RETURNING id;
 
 -- name: GroupActor :one
-SELECT m.role,m.membership_id,c.latest_seq
+SELECT m.role,m.membership_id,m.visible_from_seq,c.history_limit
 FROM conversation_member m JOIN conversation c ON c.id=m.conversation_id
 WHERE m.conversation_id=? AND m.user_id=? AND m.active=1
 AND c.kind='group' AND c.dissolved_at IS NULL;
@@ -20,11 +20,12 @@ AND EXISTS (
 ORDER BY m.user_id;
 
 -- name: JoinGroup :exec
-INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,read_seq,created_at)
-VALUES (?,?,?,?,?,?,?)
+INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,joined_seq,read_seq,created_at)
+VALUES (sqlc.arg(conversation_id),sqlc.arg(user_id),sqlc.arg(membership_id),sqlc.arg(role),
+        sqlc.arg(visible_from_seq),sqlc.arg(latest_seq),sqlc.arg(latest_seq),sqlc.arg(created_at))
 ON CONFLICT(conversation_id,user_id) DO UPDATE SET
     membership_id=excluded.membership_id,role=excluded.role,active=1,
-    visible_from_seq=excluded.visible_from_seq,read_seq=excluded.read_seq,
+    visible_from_seq=excluded.visible_from_seq,joined_seq=excluded.joined_seq,read_seq=excluded.read_seq,
     sent_count=0,sent_at_read=0,created_at=excluded.created_at
 WHERE conversation_member.active=0;
 
@@ -35,6 +36,9 @@ WHERE m.conversation_id=? AND m.user_id=? AND m.active=1;
 
 -- name: RenameGroup :exec
 UPDATE conversation SET title=? WHERE id=? AND kind='group' AND dissolved_at IS NULL;
+
+-- name: SetGroupHistory :exec
+UPDATE conversation SET history_limit=? WHERE id=? AND kind='group' AND dissolved_at IS NULL;
 
 -- name: ChangeGroupRole :exec
 UPDATE conversation_member SET role=?

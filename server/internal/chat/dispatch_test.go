@@ -10,6 +10,80 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestPendingGroupMessagesSkipHistoricalDelivery(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := New(db)
+	password := uuid.NewString()
+	owner, err := s.CreateUser(ctx, "owner", "owner", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := s.CreateUser(ctx, "guest", "guest", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := s.Login(ctx, "guest", password, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := s.CreateGroup(ctx, owner, uuid.NewString(), "test", []int64{guest}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(text string) {
+		t.Helper()
+		if _, err := s.Send(ctx, owner, group.ID, MessageRequest{Membership: group.Membership, ClientID: uuid.NewString(), Type: "text", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("before joining")
+	inbox, err := s.Invitations(ctx, guest, 0, 1)
+	if err != nil || len(inbox.Items) != 1 {
+		t.Fatal(inbox, err)
+	}
+	joined, err := s.DecideInvitation(ctx, guest, inbox.Items[0].ID, "accept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send("before rejoining")
+	if err := s.RemoveMember(ctx, guest, group.ID, guest, joined.Membership); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.InviteMember(ctx, owner, group.ID, guest, group.Membership)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s.DecideInvitation(ctx, guest, inv.ID, "accept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send("live")
+	history, err := s.History(ctx, guest, group.ID, 0, -1, 10)
+	if err != nil || len(history.Items) != 3 {
+		t.Fatal(history, err)
+	}
+	// Dispatch only after rejoining, so all three messages are pending.
+	var messages int
+	_, err = s.dispatchBatch(ctx, func(device, _ int64, kind string, _ time.Time, data any) {
+		if kind != "message.created" {
+			return
+		}
+		payload := data.(map[string]any)
+		if device != login.DeviceID || payload["membershipId"] != fresh.Membership || payload["message"].(Message).Seq != 3 {
+			t.Fatal("unexpected push", payload)
+		}
+		messages++
+	})
+	if err != nil || messages != 1 {
+		t.Fatal(messages, err)
+	}
+}
+
 func TestPendingAfterRestart(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

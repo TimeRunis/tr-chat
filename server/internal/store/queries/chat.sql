@@ -15,7 +15,7 @@ SELECT display_name FROM chat_user WHERE id=? AND status='active';
 SELECT membership_id, visible_from_seq FROM conversation_member WHERE conversation_id=? AND user_id=? AND active=1;
 
 -- name: ConversationRows :many
-SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,m.role,
+SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,c.history_limit,m.membership_id,m.visible_from_seq,m.role,
        m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
        msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at, msg.file_id
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
@@ -28,7 +28,7 @@ AND (c.last_activity_at,c.id)<(sqlc.arg(cursor_time),sqlc.arg(cursor_id))
 ORDER BY c.last_activity_at DESC,c.id DESC LIMIT sqlc.arg(page_size);
 
 -- name: Progress :many
-SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,m.role
+SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,c.history_limit,m.role
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
 WHERE m.user_id=? AND m.active=1 AND m.conversation_id>? AND c.dissolved_at IS NULL
 ORDER BY m.conversation_id LIMIT ?;
@@ -93,8 +93,9 @@ SELECT * FROM message WHERE id=?;
 SELECT m.user_id,m.membership_id, s.id AS device_id
 FROM conversation_member m JOIN device_session s ON s.user_id=m.user_id
 JOIN chat_user u ON u.id=m.user_id
-WHERE m.conversation_id=? AND m.active=1 AND m.visible_from_seq<=?
-AND u.status='active' AND s.revoked_at IS NULL AND s.expires_at>?;
+WHERE m.conversation_id=sqlc.arg(conversation_id) AND m.active=1 AND m.joined_seq<sqlc.arg(message_seq)
+AND m.visible_from_seq<=sqlc.arg(message_seq)
+AND u.status='active' AND s.revoked_at IS NULL AND s.expires_at>sqlc.arg(expires_at);
 
 -- name: Delivered :exec
 UPDATE outbox_event SET state='done' WHERE id IN (sqlc.slice('ids'));

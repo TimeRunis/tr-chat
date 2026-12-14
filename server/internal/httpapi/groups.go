@@ -96,6 +96,23 @@ func (a *API) renameGroup(w http.ResponseWriter, r *http.Request, s chat.Session
 	success(w, group)
 }
 
+func (a *API) setHistoryPolicy(w http.ResponseWriter, r *http.Request, s chat.Session) {
+	var in struct {
+		Membership string             `json:"membershipId"`
+		Policy     chat.HistoryPolicy `json:"historyPolicy"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	cid := number(chi.URLParam(r, "id"), 0)
+	group, err := a.service.SetHistoryPolicy(r.Context(), s.ID, cid, in.Membership, in.Policy)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, group)
+}
+
 func (a *API) dissolveGroup(w http.ResponseWriter, r *http.Request, s chat.Session) {
 	cid := number(chi.URLParam(r, "id"), 0)
 	if err := a.service.Dissolve(r.Context(), s.ID, cid, r.URL.Query().Get("membershipId")); err != nil {

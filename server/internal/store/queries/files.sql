@@ -30,6 +30,24 @@ SELECT a.* FROM attachment a JOIN message msg ON msg.file_id=a.id AND msg.conver
 JOIN conversation_member m ON m.conversation_id=msg.conversation_id
 WHERE a.id=? AND a.state='bound' AND m.user_id=? AND m.active=1 AND m.visible_from_seq<=msg.seq;
 
+-- name: GroupFiles :many
+WITH files AS (
+    SELECT msg.id AS message_id,msg.seq,msg.sender_id,msg.created_at,u.display_name,
+           a.id AS file_id,a.original_name,a.byte_size,a.media_type,
+           CAST(CASE WHEN a.media_type LIKE 'image/%' THEN 'image'
+                     WHEN a.media_type LIKE 'video/%' THEN 'video'
+                     ELSE 'file' END AS TEXT) AS category
+    FROM message msg
+    JOIN attachment a ON a.id=msg.file_id AND a.conversation_id=msg.conversation_id
+    JOIN chat_user u ON u.id=msg.sender_id
+    WHERE msg.conversation_id=sqlc.arg(cid) AND msg.file_id IS NOT NULL AND a.state='bound'
+      AND msg.seq>=sqlc.arg(start_seq) AND msg.seq<sqlc.arg(before_seq)
+      AND EXISTS (SELECT 1 FROM conversation_member m WHERE m.conversation_id=sqlc.arg(cid)
+                  AND m.membership_id=sqlc.arg(viewer_membership) AND m.active=1)
+)
+SELECT * FROM files WHERE CAST(sqlc.arg(filter) AS TEXT)='all' OR category=sqlc.arg(filter)
+ORDER BY seq DESC LIMIT sqlc.arg(page_size);
+
 -- name: ClaimExpiredFile :one
 UPDATE attachment SET state='deleting',lease_until=sqlc.arg(until),lease_token=sqlc.arg(token)
 WHERE id=(SELECT a.id FROM attachment a

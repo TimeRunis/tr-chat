@@ -182,14 +182,15 @@ func (s *Service) History(ctx context.Context, uid, cid, before, after, limit in
 }
 
 type Progress struct {
-	ID         int64  `json:"conversationId,string"`
-	Role       string `json:"role,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Membership string `json:"membershipId"`
-	Visible    int64  `json:"visibleFromSeq,string"`
-	Latest     int64  `json:"latestSeq,string"`
-	Read       int64  `json:"readSeq,string"`
-	Unread     int64  `json:"unreadCount,string"`
+	HistoryPolicy *HistoryPolicy `json:"historyPolicy,omitempty"`
+	ID            int64          `json:"conversationId,string"`
+	Role          string         `json:"role,omitempty"`
+	Title         string         `json:"title,omitempty"`
+	Membership    string         `json:"membershipId"`
+	Visible       int64          `json:"visibleFromSeq,string"`
+	Latest        int64          `json:"latestSeq,string"`
+	Read          int64          `json:"readSeq,string"`
+	Unread        int64          `json:"unreadCount,string"`
 }
 
 type Summary struct {
@@ -219,6 +220,7 @@ func (s *Service) Sync(ctx context.Context, uid, cursor, limit int64) (Page[Prog
 		p := progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead)
 		if r.Kind == "group" {
 			p.Role = r.Role
+			p.HistoryPolicy = historyPolicy(r.HistoryLimit)
 			p.Title = r.Title.String
 		}
 		out.Items = append(out.Items, p)
@@ -251,6 +253,7 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 		item.Title = r.DisplayName
 		if r.Kind == "group" {
 			item.Role = r.Role
+			item.HistoryPolicy = historyPolicy(r.HistoryLimit)
 		}
 		if r.LastID.Valid {
 			item.Last = &Message{ID: r.LastID.Int64, ConversationID: r.ID, Seq: r.LatestSeq, SenderID: r.SenderID.Int64, ClientID: r.ClientMessageID.String, Type: "text", Text: r.Body.String, CreatedAt: time.UnixMilli(r.CreatedAt.Int64).UTC()}

@@ -102,7 +102,7 @@ func TestAttachments(t *testing.T) {
 	_, owner := f.user(t, "owner")
 	memberID, member := f.user(t, "member")
 	_, outsider := f.user(t, "outsider")
-	group := f.request(t, "POST", conversations, owner, object{"kind": "group", "clientRequestId": uuid.NewString(), "title": "Group", "memberIds": []string{memberID}}, 200)
+	group := f.request(t, "POST", conversations, owner, object{"kind": "group", "clientRequestId": uuid.NewString(), "title": "Group", "memberIds": []string{memberID}, "historyPolicy": object{"mode": "none"}}, 200)
 	base := conversations + "/" + group["conversationId"].(string)
 	oid := group["membershipId"].(string)
 	id := uuid.NewString()
@@ -177,6 +177,7 @@ func TestMediaMessages(t *testing.T) {
 	base := conversations + "/" + inv["conversationId"].(string)
 	f.upload(t, a, base, uuid.NewString(), uuid.NewString(), "early", 403)
 	f.decide(t, b, inv, "accept", 200)
+	f.request(t, "GET", base+"/files", b, nil, 404)
 	mid := f.request(t, "GET", conversations, a, nil, 200)["items"].([]any)[0].(object)["membershipId"].(string)
 	// MIME detection uses the bytes even if the client supplied a .txt name.
 	for mime, body := range map[string]string{
@@ -202,7 +203,7 @@ func TestThumbnailVisibilityAndConfiguration(t *testing.T) {
 	_, owner := f.user(t, "owner")
 	uid, member := f.user(t, "member")
 	_, outsider := f.user(t, "stranger")
-	group := f.request(t, "POST", conversations, owner, object{"kind": "group", "clientRequestId": uuid.NewString(), "title": "media", "memberIds": []string{uid}}, 200)
+	group := f.request(t, "POST", conversations, owner, object{"kind": "group", "clientRequestId": uuid.NewString(), "title": "media", "memberIds": []string{uid}, "historyPolicy": object{"mode": "none"}}, 200)
 	base := conversations + "/" + group["conversationId"].(string)
 	oid := group["membershipId"].(string)
 	mid := f.decide(t, member, f.pending(t, member), "accept", 200)["membershipId"].(string)
@@ -251,8 +252,16 @@ func TestThumbnailVisibilityAndConfiguration(t *testing.T) {
 		f.request(t, "POST", base+"/leave", member, object{"membershipId": mid}, 200)
 		f.request(t, "GET", path, member, nil, 404)
 		inv := f.request(t, "POST", base+"/invitations", owner, object{"userId": uid, "membershipId": oid}, 200)
-		f.decide(t, member, inv, "accept", 200)
+		rejoined := f.decide(t, member, inv, "accept", 200)
 		f.request(t, "GET", path, member, nil, 404)
+		f.request(t, "PUT", base+"/history-policy", owner, object{"membershipId": oid, "historyPolicy": object{"mode": "all"}}, 200)
+		f.request(t, "GET", path, member, nil, 404)
+		f.request(t, "POST", base+"/leave", member, object{"membershipId": rejoined["membershipId"]}, 200)
+		inv = f.request(t, "POST", base+"/invitations", owner, object{"userId": uid, "membershipId": oid}, 200)
+		f.decide(t, member, inv, "accept", 200)
+		if !bytes.Equal(first, get(member)) {
+			t.Fatal("visible history missing its thumbnail")
+		}
 		if !bytes.Equal(first, get(owner)) {
 			t.Fatal("thumbnail changed")
 		}

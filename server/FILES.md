@@ -76,6 +76,7 @@ try {
 | 上传 | POST `/conversations/{id}/files` | multipart/form-data，包含一个 `file`、本次加入的 `membershipId` 和新 UUID `clientUploadId` |
 | 查询上传 | GET `/conversations/{id}/uploads/{clientUploadId}?membershipId=...` | 仅限原上传人和本次加入身份。返回原上传记录 |
 | 发送 | POST `/conversations/{id}/messages` | JSON 提交本人的 `membershipId`、新 UUID `clientMessageId`、`type` 为 `file` 和字符串 `fileId` |
+| 群文件列表 | GET `/conversations/{id}/files` | 按发送顺序从新到旧列出当前成员可见的已发送附件，支持分类和游标分页 |
 | 下载 | GET `/files/{fileId}/content` | 仅有权查看绑定消息的当前成员可读。成功返回原始字节、类型、长度和附件下载文件名 |
 | 缩略图 | GET `/files/{fileId}/thumbnail` | 与原件使用同一权限规则，成功返回图片二进制，无预览时返回 404 |
 
@@ -103,7 +104,42 @@ try {
 }
 ```
 
-上传成功后文件为 `ready`，仅可由本人在该会话绑定一次。发送事务把状态改为 `bound`。此时其他有权读取消息的成员才能下载。退群、群解散及重新加入后访问旧附件均会被拒绝。文件 ID 和字节数在 JSON 中均为字符串。
+上传成功后文件为 `ready`，仅可由本人在该会话绑定一次。发送事务把状态改为 `bound`。此时其他有权读取消息的成员才能下载。退群或群解散后不能继续访问附件。重新加入后按[新成员的历史范围](README.md#新成员的历史范围)重新计算可见起点。文件 ID 和字节数在 JSON 中均为字符串。
+
+### 群文件列表
+
+使用 `GET /api/v1/conversations/{id}/files?category=video&limit=30` 查看群内已发送的视频。省略 `category` 或传 `all` 可查看全部附件。列表只读取聊天数据库，兼容本地与 SharePoint 存储。未发送的上传、其他会话的文件、当前成员可见起点之前的附件均不返回。
+
+| category | 归类规则 |
+| --- | --- |
+| `image` | 服务端识别为 `image/*` 的图片 |
+| `video` | 服务端识别为 `video/*` 的视频 |
+| `file` | 其余所有文件，包括文档、音频和未识别类型 |
+
+响应中 `data` 的示例
+
+```json
+{
+  "items": [
+    {
+      "conversationId": "7",
+      "messageId": "1923",
+      "seq": "251",
+      "senderId": "16",
+      "senderName": "小林",
+      "createdAt": "2026-12-14T08:15:00Z",
+      "category": "video",
+      "file": {"fileId": "42", "name": "海边.mp4", "size": "2035214", "mediaType": "video/mp4"}
+    }
+  ],
+  "nextCursor": null,
+  "hasMore": false
+}
+```
+
+- 按消息序号倒序，先分类再分页。`limit` 默认 30，最多 100。若 `hasMore` 为 true，将 `nextCursor` 原样传给下一页的 `cursor`，保持群和分类不变。每个标签页分别保存游标。没有匹配项返回空数组。
+- `senderName` 为发送者当前昵称，`createdAt` 为消息发送时间。用 `conversationId` 和 `seq` 定位原消息，用 `file.fileId` 请求缩略图或下载原件。列表本身不会触发预览生成或存储下载。
+- 未登录返回 401。私聊、非成员、尚未接受邀请、已退群或群已解散时返回 404。非法分类、页大小或游标返回 400。退出或加入身份变化后，清理原身份的列表缓存与游标。
 
 ### 消息中的附件
 

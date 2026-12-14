@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -29,6 +31,63 @@ type File struct {
 	Size      int64  `json:"size,string"`
 	MediaType string `json:"mediaType"`
 }
+
+type GroupFile struct {
+	ConversationID int64     `json:"conversationId,string"`
+	MessageID      int64     `json:"messageId,string"`
+	Seq            int64     `json:"seq,string"`
+	SenderID       int64     `json:"senderId,string"`
+	SenderName     string    `json:"senderName"`
+	CreatedAt      time.Time `json:"createdAt"`
+	Category       string    `json:"category"`
+	File           File      `json:"file"`
+}
+
+func (s *Service) GroupFiles(ctx context.Context, uid, cid int64, category string, cursor, limit int64) (Page[GroupFile], error) {
+	var page Page[GroupFile]
+	if cid < 1 || cursor < 0 || limit < 1 || limit > 100 {
+		return page, ErrInvalid
+	}
+	switch category {
+	case "":
+		category = "all"
+	case "all", "image", "video", "file":
+	default:
+		return page, ErrInvalid
+	}
+	if cursor == 0 {
+		cursor = math.MaxInt64
+	}
+	member, err := s.db.Read.GroupActor(ctx, query.GroupActorParams{ConversationID: cid, UserID: uid})
+	if errors.Is(err, sql.ErrNoRows) {
+		return page, ErrNotFound
+	}
+	if err != nil {
+		return page, err
+	}
+	rows, err := s.db.Read.GroupFiles(ctx, query.GroupFilesParams{
+		Cid: cid, ViewerMembership: member.MembershipID, StartSeq: member.VisibleFromSeq,
+		BeforeSeq: cursor, Filter: category, PageSize: limit + 1,
+	})
+	if err != nil {
+		return page, err
+	}
+	if int64(len(rows)) > limit {
+		rows = rows[:limit]
+		next := strconv.FormatInt(rows[limit-1].Seq, 10)
+		page.Next, page.More = &next, true
+	}
+	page.Items = make([]GroupFile, len(rows))
+	for i, r := range rows {
+		page.Items[i] = GroupFile{
+			ConversationID: cid, MessageID: r.MessageID, Seq: r.Seq, SenderID: r.SenderID,
+			SenderName: r.DisplayName, CreatedAt: time.UnixMilli(r.CreatedAt).UTC(), Category: r.Category,
+			File: File{ID: r.FileID, Name: r.OriginalName, Size: r.ByteSize.Int64, MediaType: r.MediaType},
+		}
+	}
+	return page, nil
+}
+
 type Upload struct {
 	File
 	State     string     `json:"state"`

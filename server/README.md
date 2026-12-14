@@ -54,7 +54,9 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 优先级从高到低为命令行、环境变量、配置文件。显式指定的文件不存在、存在未知字段或有效配置值非法时会报错。使用 UTF-8 JSON。Windows 路径可写成 `"D:/ChatData"`。使用 `go run` 时建议指定持久配置文件，如 `go run ./cmd/tr-chat serve -config ./bin/config.json`，避免使用临时构建目录。
 
-**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v5。原测试私聊需要重新取得同意，确认前的消息不会出现在新加入身份的历史中。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v6。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+
+**升级影响**　v5 之前的测试私聊需要重新取得同意，确认前的消息不会出现在新加入身份的历史中。v6 保留在群成员原有的可见起点和已读位置。已有群与新群都默认向此后加入的成员开放全部历史，包含升级前发出的邀请。要限制范围，请在受邀人接受前修改群设置。
 
 **局域网访问**　默认 `0.0.0.0:8080` 监听所有 IPv4 网卡。用 `ipconfig` 查看服务器在局域网内的 IPv4 地址。假设地址为 `192.168.1.177`，在另一台设备上打开 `http://192.168.1.177:8080/healthz`，确认 `data.status` 为 `ok`。Flutter 的服务器地址填写 `http://192.168.1.177:8080`，WebSocket 使用 `ws://192.168.1.177:8080/ws/v1`。
 
@@ -106,13 +108,13 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 ## 群聊与权限
 
-新建群时创建者自动成为唯一群主，其他人同意邀请后以普通成员身份加入。管理权限分两级。群主与管理员都能修改群名、邀请成员和移除普通成员。**群主独有解散群和任免管理员两项权限。**
+新建群时创建者自动成为唯一群主，其他人同意邀请后以普通成员身份加入。管理权限分两级。群主与管理员都能修改群名、邀请成员和移除普通成员。**仅群主可以解散群、任免管理员和设置新成员的历史范围。**
 
 | 操作 | 群主 owner | 管理员 admin | 普通成员 member |
 | --- | --- | --- | --- |
-| 收发消息、查看本次入群后的历史和成员列表 | 可 | 可 | 可 |
+| 收发消息、查看可见历史、群文件和成员列表 | 可 | 可 | 可 |
 | 修改群名、邀请成员、移除普通成员 | 可 | 可 | 否 |
-| 任命或撤销管理员、解散群 | 可 | 否 | 否 |
+| 任命或撤销管理员、解散群、设置新成员历史范围 | 可 | 否 | 否 |
 | 自行退群 | 需解散群 | 可 | 可 |
 
 不能直接移除管理员。群主如需移除某位管理员，应先撤销其管理权限。群主不能被降级或移除。服务端在同一个写事务内核对当前角色和执行变更，降级立即生效。
@@ -121,7 +123,9 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 | 操作 | 方法与路径 | 参数 |
 | --- | --- | --- |
-| 建群 | POST 前缀本身 | kind 取 group，clientRequestId 为 UUID，title 为 1 至 100 个字符，memberIds 为字符串 ID 数组。可先建群再邀请成员 |
+| 建群 | POST 前缀本身 | kind 取 group，clientRequestId 为 UUID，title 为 1 至 100 个字符，memberIds 为字符串 ID 数组。可选 historyPolicy，默认为全部历史 |
+| 设置新成员历史范围 | PUT `/{id}/history-policy` | membershipId、historyPolicy。返回更新后的群摘要 |
+| 查看群文件 | GET `/{id}/files` | 可按 category 分类，支持 cursor 和 limit。[请求和响应示例](FILES.md#群文件列表) |
 | 查看成员 | GET `/{id}/members` | 返回 items，包含 userId、displayName、role、membershipId |
 | 修改群名 | PATCH `/{id}` | membershipId、title |
 | 邀请成员 | POST `/{id}/invitations` | membershipId、userId。返回待确认邀请 |
@@ -133,6 +137,30 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 群消息沿用单聊的消息、已读和历史接口。成员或群信息发生变化时，WebSocket 推送 conversation.changed，包含 conversationId、membershipId、active。active 为 true 时刷新摘要和成员列表，为 false 时清除对应加入身份的会话缓存。旧通知不得删除重新入群后产生的新身份。退群再加入会生成新 membershipId，已读位置从新加入时开始。
 
 角色权限不足返回 403 / GROUP_FORBIDDEN，过期或不属于本人的加入身份返回 403 / MEMBERSHIP_INVALID。
+
+### 新成员的历史范围
+
+建群时可传 `historyPolicy`。群主也可随时调用 `PUT /api/v1/conversations/{id}/history-policy`，例如允许新成员回看最近 100 条消息。
+
+```json
+{
+  "membershipId": "9fcb93fa-6e25-4dfc-8b3a-92ea9c0bf772",
+  "historyPolicy": {"mode": "last", "count": 100}
+}
+```
+
+| historyPolicy | 可见范围 | 入群时已有 250 条消息时的 visibleFromSeq |
+| --- | --- | --- |
+| `{"mode":"all"}` | 全部历史，默认值 | `"1"` |
+| `{"mode":"last","count":100}` | 最近 100 条消息，文本和附件合计。消息不足时可看全部 | `"151"` |
+| `{"mode":"none"}` | 仅限入群后产生的消息 | `"251"` |
+
+仅 `last` 需要 `count`，取值为 1 至 2147483647 的 JSON 整数。非法设置返回 400。重复建群沿用原 `clientRequestId` 和原始设置，省略设置等同于 `all`。更改原始参数重试会返回 409。私聊不支持历史设置。
+
+- 接受邀请时确定本次加入的可见起点。群主修改设置只影响此后接受邀请的成员，包含退群后重入的成员。已加入成员的范围不会随策略或新消息滚动。
+- `GET /api/v1/conversations?ids={id}` 和 `GET /api/v1/sync/conversations` 中，`historyPolicy` 表示群当前设置，`visibleFromSeq` 表示本人可读的最早消息序号。收到 `conversation.changed` 后可刷新摘要。
+- 首屏用 `GET /api/v1/conversations/{id}/messages`。向前翻页传 `beforeSeq`，向后补拉传 `afterSeq`，两者互斥且排除边界。历史按序号升序返回。群文件列表、下载和缩略图共用消息可见范围。
+- 例子中三种设置下的初始 `readSeq` 均为 `"250"`，`unreadCount` 均为 `"0"`。入群前的消息不触发新消息推送。
 
 ## 图片、视频与文件
 

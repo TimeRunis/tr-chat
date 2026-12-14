@@ -73,6 +73,7 @@ func WithFiles(db *store.DB, mode chat.RegistrationMode, files *storage.Stores) 
 		r.Get("/users", a.auth(a.lookup))
 		r.Post("/conversations", a.auth(a.createConversation))
 		r.Patch("/conversations/{id}", a.auth(a.renameGroup))
+		r.Put("/conversations/{id}/history-policy", a.auth(a.setHistoryPolicy))
 		r.Delete("/conversations/{id}", a.auth(a.dissolveGroup))
 		r.Get("/conversations/{id}/members", a.auth(a.members))
 		r.Post("/conversations/{id}/invitations", a.auth(a.inviteMember))
@@ -81,6 +82,7 @@ func WithFiles(db *store.DB, mode chat.RegistrationMode, files *storage.Stores) 
 		r.Put("/conversations/{id}/members/{uid}/role", a.auth(a.setRole))
 		r.Get("/conversations", a.auth(a.list))
 		r.Get("/sync/conversations", a.auth(a.progress))
+		r.Get("/conversations/{id}/files", a.auth(a.groupFiles))
 		if files != nil {
 			r.Post("/conversations/{id}/files", a.auth(a.upload))
 			r.Get("/conversations/{id}/uploads/{upload}", a.auth(a.uploadStatus))
@@ -291,11 +293,12 @@ func (a *API) lookup(w http.ResponseWriter, r *http.Request, s chat.Session) {
 
 func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.Session) {
 	var in struct {
-		Kind      string   `json:"kind"`
-		PeerID    int64    `json:"peerId,string"`
-		ClientID  string   `json:"clientRequestId"`
-		Title     string   `json:"title"`
-		MemberIDs []string `json:"memberIds"`
+		Kind          string              `json:"kind"`
+		PeerID        int64               `json:"peerId,string"`
+		ClientID      string              `json:"clientRequestId"`
+		Title         string              `json:"title"`
+		MemberIDs     []string            `json:"memberIds"`
+		HistoryPolicy *chat.HistoryPolicy `json:"historyPolicy"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -303,7 +306,7 @@ func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.
 	var item chat.Summary
 	var err error
 	switch {
-	case in.Kind == "direct" && in.Title == "" && in.MemberIDs == nil:
+	case in.Kind == "direct" && in.Title == "" && in.MemberIDs == nil && in.HistoryPolicy == nil:
 		var request *chat.Invitation
 		item, request, err = a.service.Direct(r.Context(), s.ID, in.PeerID, in.ClientID)
 		if err == nil && request != nil {
@@ -315,7 +318,7 @@ func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.
 		for i, id := range in.MemberIDs {
 			ids[i] = number(id, 0)
 		}
-		item, err = a.service.CreateGroup(r.Context(), s.ID, in.ClientID, in.Title, ids)
+		item, err = a.service.CreateGroup(r.Context(), s.ID, in.ClientID, in.Title, ids, in.HistoryPolicy)
 	default:
 		failure(w, chat.ErrInvalid)
 		return
