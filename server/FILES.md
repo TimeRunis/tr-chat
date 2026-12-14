@@ -11,9 +11,10 @@
 | default | disk | 新文件使用的后端名称，对应 backends 中的一项 |
 | maxBytes | 26214400 | 每个文件最多 25 MiB，空文件无效 |
 | userQuotaBytes | 1073741824 | 每人 1 GiB，计算未清理和已发送的附件。不能小于单文件上限 |
-| maxTransfers | 4 | 单实例上传、下载与清理共享的并发上限 |
+| maxTransfers | 4 | 单实例上传、下载、缩略图和清理共享的并发上限 |
 | timeout | 10m | 单次传输超时，1 秒至 24 小时 |
 | readyTTL | 24h | 上传后可发送的时间。已发送的附件不受这个期限约束 |
+| thumbnails | 见下文 | 可选。默认允许获取 SharePoint 原生预览，本地生成需要手动配置 FFmpeg |
 | backends.disk.directory | attachments | 相对路径从数据目录计算。默认存入 `bin/data/attachments`，也可指定绝对路径 |
 
 部署时让代理请求体上限至少比单文件上限多 128 KiB，并为系统临时目录预留并发上传空间。表单文件超过内存缓冲后暂存到系统临时目录，服务端分段计算 SHA-256。保存过程中不占用 SQLite 写事务。对象名由服务器生成，原始文件名仅用于展示和下载。
@@ -76,6 +77,7 @@ try {
 | 查询上传 | GET `/conversations/{id}/uploads/{clientUploadId}?membershipId=...` | 仅限原上传人和本次加入身份。返回原上传记录 |
 | 发送 | POST `/conversations/{id}/messages` | JSON 提交本人的 `membershipId`、新 UUID `clientMessageId`、`type` 为 `file` 和字符串 `fileId` |
 | 下载 | GET `/files/{fileId}/content` | 仅有权查看绑定消息的当前成员可读。成功返回原始字节、类型、长度和附件下载文件名 |
+| 缩略图 | GET `/files/{fileId}/thumbnail` | 与原件使用同一权限规则，成功返回图片二进制，无预览时返回 404 |
 
 上传成功的 `data` 示例
 
@@ -103,9 +105,9 @@ try {
 
 上传成功后文件为 `ready`，仅可由本人在该会话绑定一次。发送事务把状态改为 `bound`。此时其他有权读取消息的成员才能下载。退群、群解散及重新加入后访问旧附件均会被拒绝。文件 ID 和字节数在 JSON 中均为字符串。
 
-### Flutter 和 Vue 3 展示
+### 消息中的附件
 
-发送响应、`message.created` 事件、会话最后一条消息和历史消息都使用 `type: "file"`。`file` 只含 `fileId`、`name`、`size`、`mediaType`。文本消息的 `file` 为 null。图片和视频均保留原始文件，服务端按开头字节识别媒体类型。客户端可以在授权下载后对支持的 `image/*` 生成预览，对支持的 `video/*` 用本地播放器播放，其他内容显示普通文件卡片。未知类型或无法解码时回退为文件下载。当前不生成缩略图、不转码，不提供 HTTP Range 视频拖动播放。下载时不要将会话令牌放进 URL。
+发送响应、`message.created` 事件、会话最后一条消息和历史消息都使用 `type: "file"`。`file` 只含 `fileId`、`name`、`size`、`mediaType`。文本消息的 `file` 为 null。图片和视频均保留原始文件，服务端按开头字节识别媒体类型。使用 `fileId` 单独请求缩略图或下载原件。下载时不要将会话令牌放进 URL。原件接口暂不支持 HTTP Range。
 
 ### 重试和故障
 
@@ -113,5 +115,41 @@ try {
 - 同一上传编号重传相同内容会返回已有记录。更改文件名、内容或所属会话会触发 409 / IDEMPOTENCY_CONFLICT。更换文件需要新的上传编号。相同消息重试使用相同的消息编号。
 - 每分钟尝试清理一批最多 32 个未绑定且超期的文件、失败上传或中断的清理任务。已绑定文件不会自动删除。SharePoint 的回收站和保留政策仍然适用。
 - 上传失败检查 413 / FILE_TOO_LARGE、413 / FILE_QUOTA、409 / FILE_STATE_CONFLICT、503 / STORAGE_UNAVAILABLE 或 503 / SERVICE_BUSY。未同意邀请、已退出或加入身份失效时重新获取会话列表。不可见附件返回 404。
+
+## 4. 图片和视频缩略图
+
+登录后请求 `GET /api/v1/files/{fileId}/thumbnail`。服务端先确认文件已绑定消息、当前用户仍是成员、该消息在本次加入的可见范围内。每次请求都执行校验，包括命中缓存时。生成或获取预览只在首次访问及缓存未命中时进行，上传和发送无需等待。原件和数据库结构保持不变。
+
+| 存储位置 | 获取方式 |
+| --- | --- |
+| 服务器磁盘 | 部署者显式设置 `files.thumbnails.ffmpegPath` 后才调用 FFmpeg。图片按比例缩小，动图和视频取首帧，输出 JPEG。未配置时即使系统 PATH 中有 FFmpeg，也不会生成本地预览 |
+| SharePoint Online | 只请求 [Microsoft Graph 原生缩略图](https://learn.microsoft.com/en-us/graph/api/driveitem-list-thumbnails?view=graph-rest-1.0)，例如 `/drives/{driveId}/items/{itemId}/thumbnails/0/c480x480/content`。服务端跟随一次 HTTPS 跳转，直接返回图片。不会将临时链接发给用户，也不会下载原件再生成缩略图 |
+| 其他存储 | 由驱动提供可选的原生缩略图能力，未实现时返回 404 |
+
+服务端识别 JPEG、PNG、GIF、WebP、BMP、MP4、MOV（QuickTime 文件头）、WebM 和 AVI。实际能否预览还取决于编解码器和存储服务。新上传到 SharePoint 的媒体使用服务器生成的 UUID 和按内容确定的扩展名，方便文档库识别。原有无扩展名的对象仍可下载，预览取决于微软处理结果。
+
+### 配置
+
+`config.json` 中的 `files.thumbnails` 可省略或只填需要修改的字段，其余取自[配置模板](cmd/tr-chat/config.example.json)。修改后重启服务。
+
+| 字段 | 模板值 | 作用 |
+| --- | --- | --- |
+| enabled | true | 总开关。关闭后所有存储的缩略图请求均无预览 |
+| ffmpegPath | 空字符串 | 仅用于本地存储。填写部署机上的可执行文件绝对路径。路径不存在或无效时启动日志会提示本地预览已停用 |
+| maxEdge | 480 | 目标长边像素，1 到 2048。本地不放大小图。Graph 可能返回已有的较大尺寸，服务端只接收宽高各不超过 2048 的预览 |
+| maxBytes | 1048576 | 单张预览最多 1 MiB，可调至 8 MiB |
+| cacheBytes | 33554432 | 进程内按最近使用顺序淘汰，默认缓存最多 32 MiB 的图片数据。设为 0 关闭缓存，重启后清空 |
+| maxConcurrent | 2 | 同时进行的生成和原生预览获取任务数，1 到 128。相同对象的并发请求合并处理 |
+| timeout | 10s | 等待和获取缩略图的总时限，大于 0 且最多 1 分钟，同时受传输超时限制 |
+| maxPixels | 40000000 | 传给 FFmpeg 的输入帧像素上限 |
+| jpegQScale | 4 | 本地 JPEG 质量参数，2 到 31，越小越清晰 |
+
+启用本地缩略图时，请自行安装支持 `fd` 输入协议和 MJPEG 编码的 FFmpeg。可用 `ffmpeg -hide_banner -protocols` 确认输入列表包含 `fd`。在 Windows 上可把路径填为 `"C:/Program Files/ffmpeg/bin/ffmpeg.exe"`，Linux 上可填 `"/usr/bin/ffmpeg"`，以实际安装位置为准。服务通过已打开的本地文件描述符读取内容，允许定位到视频末尾的索引。使用独立低权限服务账号并及时更新 FFmpeg。
+
+### 响应和排查
+
+- 200 返回 `image/jpeg` 或 `image/png` 原始字节，附带 `Content-Length`、`Content-Disposition: inline` 和 `Cache-Control: no-store`。
+- 401 表示需要重新登录。404 统一表示文件不可见或当前没有可用预览，包括本地未启用、格式不支持、文件无法解码和 SharePoint 尚未生成预览。服务端不缓存失败结果。刚上传的 SharePoint 文件可以稍后重试，预览缺失不影响原件下载。
+- 503 表示服务繁忙、获取超时或存储请求失败。SharePoint 持续失败时请检查应用对目标文档库和缩略图接口的访问权限。部署验收时可用一张图片和一段短视频，在绑定消息后分别检查预览与原件。
 
 参考 [站点选定权限](https://learn.microsoft.com/en-us/graph/permissions-selected-overview)、[应用身份认证](https://learn.microsoft.com/en-us/graph/auth-v2-service)、[简单上传](https://learn.microsoft.com/en-us/graph/api/driveitem-put-content?view=graph-rest-1.0)、[分片上传](https://learn.microsoft.com/en-us/graph/api/driveitem-createuploadsession?view=graph-rest-1.0) 和 [下载](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0)。

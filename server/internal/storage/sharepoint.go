@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -176,8 +177,21 @@ func result(res *http.Response, key string, size int64) (Ref, error) {
 	return Ref{Key: key, Item: item.ID, ETag: item.ETag}, nil
 }
 
+func validGraphKey(key string) bool {
+	if validKey(key) {
+		return true
+	}
+	ext := filepath.Ext(key)
+	for _, f := range formats {
+		if f.suffix == ext {
+			return validKey(strings.TrimSuffix(key, ext))
+		}
+	}
+	return false
+}
+
 func (g *graph) Put(ctx context.Context, key string, src io.ReaderAt, size int64) (Ref, error) {
-	if !validKey(key) || size <= 0 {
+	if !validGraphKey(key) || size <= 0 {
 		return Ref{}, os.ErrInvalid
 	}
 	path := g.item(Ref{Key: key})
@@ -238,11 +252,11 @@ func (g *graph) Put(ctx context.Context, key string, src io.ReaderAt, size int64
 	return Ref{}, errors.New("incomplete SharePoint upload")
 }
 
-func (g *graph) Open(ctx context.Context, ref Ref, size int64) (io.ReadCloser, error) {
-	if !validKey(ref.Key) || ref.Item == "" {
+func (g *graph) content(ctx context.Context, ref Ref, suffix string) (*http.Response, error) {
+	if !validGraphKey(ref.Key) || ref.Item == "" {
 		return nil, os.ErrInvalid
 	}
-	res, err := g.request(ctx, "GET", g.item(ref)+"/content", true, nil, 0, 0, 0)
+	res, err := g.request(ctx, "GET", g.item(ref)+suffix, true, nil, 0, 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -253,6 +267,14 @@ func (g *graph) Open(ctx context.Context, ref Ref, size int64) (io.ReadCloser, e
 			return nil, err
 		}
 	}
+	return res, nil
+}
+
+func (g *graph) Open(ctx context.Context, ref Ref, size int64) (io.ReadCloser, error) {
+	res, err := g.content(ctx, ref, "/content")
+	if err != nil {
+		return nil, err
+	}
 	if res.StatusCode != 200 || res.ContentLength >= 0 && res.ContentLength != size {
 		res.Body.Close()
 		return nil, fmt.Errorf("SharePoint download failed (HTTP %d)", res.StatusCode)
@@ -260,8 +282,29 @@ func (g *graph) Open(ctx context.Context, ref Ref, size int64) (io.ReadCloser, e
 	return res.Body, nil
 }
 
+// Only retrieve the native rendition. Never fall back to downloading the original.
+func (g *graph) thumbnail(ctx context.Context, ref Ref, _ int64, _ string, cfg ThumbnailConfig) ([]byte, error) {
+	path := fmt.Sprintf("/thumbnails/0/c%dx%d/content", cfg.MaxEdge, cfg.MaxEdge)
+	res, err := g.content(ctx, ref, path)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case 200:
+		if res.ContentLength > int64(cfg.MaxBytes) {
+			return nil, ErrNoThumbnail
+		}
+		return io.ReadAll(io.LimitReader(res.Body, int64(cfg.MaxBytes)+1))
+	case 202, 204, 404, 415:
+		return nil, ErrNoThumbnail
+	default:
+		return nil, fmt.Errorf("SharePoint thumbnail failed (HTTP %d)", res.StatusCode)
+	}
+}
+
 func (g *graph) Delete(ctx context.Context, ref Ref) error {
-	if !validKey(ref.Key) {
+	if !validGraphKey(ref.Key) {
 		return os.ErrInvalid
 	}
 	res, err := g.request(ctx, "DELETE", g.item(ref), true, nil, 0, 0, 0)

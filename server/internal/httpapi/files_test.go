@@ -3,10 +3,14 @@ package httpapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -18,12 +22,17 @@ import (
 )
 
 func withStorage(t *testing.T, dir, backend string) *fixture {
+	return withThumbnails(t, dir, backend, "")
+}
+
+func withThumbnails(t *testing.T, dir, backend, ffmpeg string) *fixture {
 	t.Helper()
 	db, err := store.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := storage.Config{Default: backend, MaxBytes: 131072, UserQuotaBytes: 131072, MaxTransfers: 3, ReadyTTL: "1h", Timeout: "1m", Backends: map[string]storage.Backend{"disk": {Type: "local", Directory: "disk"}, "next": {Type: "local", Directory: "other"}}}
+	cfg.Thumbnails = storage.ThumbnailConfig{Enabled: true, MaxEdge: 120, MaxBytes: 1 << 20, CacheBytes: 2 << 20, MaxConcurrent: 1, Timeout: "5s", FFmpegPath: ffmpeg, JPEGQScale: 4, MaxPixels: 1000000}
 	stores, err := storage.New(cfg, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -139,6 +148,7 @@ func TestAttachments(t *testing.T) {
 		t.Fatal(got)
 	}
 	f.download(t, member, path, payload)
+	f.request(t, "GET", "/api/v1/files/"+fileID+"/thumbnail", member, nil, 404)
 	f.request(t, "GET", path, outsider, nil, 404)
 	f.close()
 	f = withStorage(t, dir, "next")
@@ -182,5 +192,70 @@ func TestMediaMessages(t *testing.T) {
 			t.Fatal(sent)
 		}
 		f.download(t, b, "/api/v1/files/"+u["fileId"].(string)+"/content", body)
+		f.request(t, "GET", "/api/v1/files/"+u["fileId"].(string)+"/thumbnail", b, nil, 404)
 	}
+}
+
+func TestThumbnailVisibilityAndConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	f := withStorage(t, dir, "disk")
+	_, owner := f.user(t, "owner")
+	uid, member := f.user(t, "member")
+	_, outsider := f.user(t, "stranger")
+	group := f.request(t, "POST", conversations, owner, object{"kind": "group", "clientRequestId": uuid.NewString(), "title": "media", "memberIds": []string{uid}}, 200)
+	base := conversations + "/" + group["conversationId"].(string)
+	oid := group["membershipId"].(string)
+	mid := f.decide(t, member, f.pending(t, member), "accept", 200)["membershipId"].(string)
+	var src bytes.Buffer
+	if err := png.Encode(&src, image.NewRGBA(image.Rect(0, 0, 320, 160))); err != nil {
+		t.Fatal(err)
+	}
+	upload := f.upload(t, owner, base, oid, uuid.NewString(), src.String(), 200)
+	file := "/api/v1/files/" + upload["fileId"].(string)
+	path := file + "/thumbnail"
+	f.request(t, "GET", path, "", nil, 401)
+	f.request(t, "GET", "/api/v1/files/0/thumbnail", owner, nil, 400)
+	f.request(t, "GET", path, owner, nil, 404)
+	f.request(t, "POST", base+"/messages", owner, object{"membershipId": oid, "type": "file", "fileId": upload["fileId"], "clientMessageId": uuid.NewString()}, 200)
+	// A valid image and ffmpeg on PATH must not enable generation by themselves.
+	f.request(t, "GET", path, member, nil, 404)
+	f.download(t, member, file+"/content", src.String())
+	f.close()
+	t.Run("explicit FFmpeg path and previously uploaded media", func(t *testing.T) {
+		exe, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			t.Skip("optional ffmpeg integration")
+		}
+		f := withThumbnails(t, dir, "next", exe)
+		get := func(token string) []byte {
+			t.Helper()
+			req, _ := http.NewRequestWithContext(t.Context(), "GET", f.srv.URL+path, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			res, err := f.srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			data, err := io.ReadAll(res.Body)
+			if err != nil || res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/jpeg" || res.ContentLength != int64(len(data)) || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Content-Disposition") != "inline" {
+				t.Fatal(res.Status, err, res.Header)
+			}
+			img, err := jpeg.Decode(bytes.NewReader(data))
+			if err != nil || img.Bounds().Size() != image.Pt(120, 60) {
+				t.Fatal("invalid thumbnail", err)
+			}
+			return data
+		}
+		first := get(member)
+		f.request(t, "GET", path, outsider, nil, 404)
+		f.request(t, "POST", base+"/leave", member, object{"membershipId": mid}, 200)
+		f.request(t, "GET", path, member, nil, 404)
+		inv := f.request(t, "POST", base+"/invitations", owner, object{"userId": uid, "membershipId": oid}, 200)
+		f.decide(t, member, inv, "accept", 200)
+		f.request(t, "GET", path, member, nil, 404)
+		if !bytes.Equal(first, get(owner)) {
+			t.Fatal("thumbnail changed")
+		}
+		f.download(t, owner, file+"/content", src.String())
+	})
 }

@@ -64,6 +64,13 @@ func ensureConfig(path string) error {
 
 func readConfig(path string) (config, error) {
 	var cfg config
+	// Existing installations inherit thumbnail limits from the template.
+	// Local generation still requires an explicit ffmpegPath.
+	var defaults config
+	if err := json.Unmarshal(configTemplate, &defaults); err != nil {
+		return cfg, err
+	}
+	cfg.Files.Thumbnails = defaults.Files.Thumbnails
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return cfg, err

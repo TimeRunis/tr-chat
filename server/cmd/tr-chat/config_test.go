@@ -39,6 +39,37 @@ func TestBootstrapConfig(t *testing.T) {
 	}
 }
 
+func TestThumbnailDefaultsAndOverrides(t *testing.T) {
+	template, err := readConfig("config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := template.Files.Thumbnails
+	if defaults.FFmpegPath != "" || !defaults.Enabled || defaults.MaxEdge == 0 {
+		t.Fatal("local generation should require explicit configuration", defaults)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, test := range []struct {
+		json    string
+		enabled bool
+		path    string
+	}{
+		{`{"files":{}}`, true, ""},
+		{`{"files":{"thumbnails":{"enabled":false}}}`, false, ""},
+		{`{"files":{"thumbnails":{"ffmpegPath":"/opt/bin/ffmpeg"}}}`, true, "/opt/bin/ffmpeg"},
+	} {
+		if err := os.WriteFile(path, []byte(test.json), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readConfig(path)
+		want := defaults
+		want.Enabled, want.FFmpegPath = test.enabled, test.path
+		if err != nil || got.Files.Thumbnails != want {
+			t.Fatal(test.json, got.Files.Thumbnails, err)
+		}
+	}
+}
+
 func TestConfigPrecedence(t *testing.T) {
 	isolateConfig(t)
 	dir := t.TempDir()

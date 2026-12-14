@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -92,8 +93,12 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request, s chat.Session) {
 			failure(w, chat.ErrStorage)
 			return
 		}
+		mediaType := http.DetectContentType(buf[:n])
+		if n >= 12 && bytes.Equal(buf[4:12], []byte("ftypqt  ")) {
+			mediaType = "video/quicktime"
+		}
 		in := chat.IncomingFile{ClientID: form.Value["clientUploadId"][0], Membership: form.Value["membershipId"][0],
-			Name: header.Filename, MediaType: http.DetectContentType(buf[:n]), Size: header.Size, Source: file, Checksum: hex.EncodeToString(hash.Sum(nil))}
+			Name: header.Filename, MediaType: mediaType, Size: header.Size, Source: file, Checksum: hex.EncodeToString(hash.Sum(nil))}
 		u, err := a.service.Upload(ctx, a.files, s.ID, cid, in)
 		uploadResponse(w, u, err)
 	})
@@ -121,5 +126,25 @@ func (a *API) download(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		w.Header().Set("Content-Security-Policy", "sandbox")
 		w.WriteHeader(200)
 		_, _ = io.CopyN(w, body, file.Size)
+	})
+}
+
+func (a *API) thumbnail(w http.ResponseWriter, r *http.Request, s chat.Session) {
+	id := number(chi.URLParam(r, "file"), 0)
+	if id <= 0 {
+		failure(w, chat.ErrInvalid)
+		return
+	}
+	a.transfer(w, r, func(ctx context.Context) {
+		data, err := a.service.Thumbnail(ctx, a.files, s.ID, id)
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", http.DetectContentType(data))
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Header().Set("Content-Disposition", "inline")
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		_, _ = w.Write(data)
 	})
 }

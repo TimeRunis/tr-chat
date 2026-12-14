@@ -13,6 +13,17 @@
     "maxTransfers": 4,
     "timeout": "10m",
     "readyTTL": "24h",
+    "thumbnails": {
+      "enabled": true,
+      "maxEdge": 480,
+      "maxBytes": 1048576,
+      "cacheBytes": 33554432,
+      "maxConcurrent": 2,
+      "timeout": "10s",
+      "ffmpegPath": "",
+      "maxPixels": 40000000,
+      "jpegQScale": 4
+    },
     "backends": {
       "disk": { "type": "local", "directory": "attachments" }
     }

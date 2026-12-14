@@ -136,7 +136,7 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 ## 图片、视频与文件
 
-在同意后的私聊或群聊中，先上传原文件，再发送 `type=file` 的消息。Flutter 和 Vue 3 可通过 `file.mediaType` 选择图片、视频或通用文件展示。完整请求、状态查询、下载鉴权、SharePoint 部署和限制见[文件与存储指南](FILES.md)。
+在同意后的私聊或群聊中，先上传原文件，再发送 `type=file` 的消息。通过 `GET /api/v1/files/{fileId}/thumbnail` 按需读取图片和视频缩略图。**本地生成默认关闭**，部署者在 `files.thumbnails.ffmpegPath` 指定 FFmpeg 绝对路径后启用。SharePoint 只读取微软原生缩略图。完整请求、鉴权、配置与限制见[文件与存储指南](FILES.md)。
 
 ## 开发与检查
 

@@ -102,7 +102,7 @@ func (s *Service) Upload(ctx context.Context, stores *storage.Stores, uid, cid i
 	}
 	target := stores.Default
 	var a query.Attachment
-	key := uuid.NewString()
+	key := target.NewKey(in.MediaType)
 	lease := present(uuid.NewString())
 	err := s.db.Write(ctx, func(q *query.Queries) error {
 		if err := verifyMember(ctx, q, uid, cid, in.Membership); err != nil {
@@ -179,11 +179,39 @@ func locate(stores *storage.Stores, a query.Attachment) (storage.Driver, storage
 	return target.Driver, ref, nil
 }
 
-func (s *Service) Download(ctx context.Context, stores *storage.Stores, uid, id int64) (File, io.ReadCloser, error) {
+func (s *Service) visibleFile(ctx context.Context, uid, id int64) (query.Attachment, error) {
 	a, err := s.db.Read.DownloadFile(ctx, query.DownloadFileParams{ID: id, UserID: uid})
 	if errors.Is(err, sql.ErrNoRows) {
-		return File{}, nil, ErrNotFound
+		return a, ErrNotFound
 	}
+	return a, err
+}
+
+func (s *Service) Thumbnail(ctx context.Context, stores *storage.Stores, uid, id int64) ([]byte, error) {
+	// Always check message visibility, including on a cache hit.
+	a, err := s.visibleFile(ctx, uid, id)
+	if err != nil {
+		return nil, err
+	}
+	driver, ref, err := locate(stores, a)
+	if err != nil {
+		return nil, err
+	}
+	data, err := stores.Thumbnail(ctx, driver, ref, a.ByteSize.Int64, a.MediaType)
+	if errors.Is(err, storage.ErrNoThumbnail) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("缩略图获取失败", "fileId", id, "provider", a.Provider, "error", err)
+		}
+		return nil, ErrStorage
+	}
+	return data, nil
+}
+
+func (s *Service) Download(ctx context.Context, stores *storage.Stores, uid, id int64) (File, io.ReadCloser, error) {
+	a, err := s.visibleFile(ctx, uid, id)
 	if err != nil {
 		return File{}, nil, err
 	}

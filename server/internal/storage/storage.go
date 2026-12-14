@@ -22,6 +22,7 @@ type Config struct {
 	MaxTransfers   int                `json:"maxTransfers"`
 	ReadyTTL       string             `json:"readyTTL"`
 	Timeout        string             `json:"timeout"`
+	Thumbnails     ThumbnailConfig    `json:"thumbnails"`
 	Backends       map[string]Backend `json:"backends"`
 }
 
@@ -57,6 +58,7 @@ type Stores struct {
 	MaxBytes, Quota int64
 	TTL, Timeout    time.Duration
 	slots           chan struct{}
+	thumbnails      *thumbnailCache
 }
 
 func (s *Stores) Acquire() bool {
@@ -76,6 +78,13 @@ func New(cfg Config, dir string) (*Stores, error) {
 		return nil, errors.New("请检查 files 的文件大小、用户配额、传输并发、有效期和超时配置")
 	}
 	s := &Stores{Targets: map[string]Target{}, MaxBytes: cfg.MaxBytes, Quota: cfg.UserQuotaBytes, TTL: ttl, Timeout: timeout, slots: make(chan struct{}, cfg.MaxTransfers)}
+	if cfg.Thumbnails.Enabled {
+		cache, err := newThumbnailCache(cfg.Thumbnails)
+		if err != nil {
+			return nil, err
+		}
+		s.thumbnails = cache
+	}
 	for id, b := range cfg.Backends {
 		if strings.TrimSpace(id) == "" {
 			return nil, errors.New("存储配置名不能为空")
@@ -164,6 +173,9 @@ func (r contextReader) Read(b []byte) (int, error) {
 	return r.r.Read(b)
 }
 func (l local) Open(ctx context.Context, ref Ref, size int64) (io.ReadCloser, error) {
+	return l.open(ref, size)
+}
+func (l local) open(ref Ref, size int64) (*os.File, error) {
 	if !validKey(ref.Key) {
 		return nil, os.ErrInvalid
 	}

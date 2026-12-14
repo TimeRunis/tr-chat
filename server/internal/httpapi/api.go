@@ -85,6 +85,7 @@ func WithFiles(db *store.DB, mode chat.RegistrationMode, files *storage.Stores) 
 			r.Post("/conversations/{id}/files", a.auth(a.upload))
 			r.Get("/conversations/{id}/uploads/{upload}", a.auth(a.uploadStatus))
 			r.Get("/files/{file}/content", a.auth(a.download))
+			r.Get("/files/{file}/thumbnail", a.auth(a.thumbnail))
 		}
 		r.Get("/conversations/{id}/messages", a.auth(a.history))
 		r.Post("/conversations/{id}/messages", a.auth(a.send))
