@@ -126,6 +126,8 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 403, "REGISTRATION_CLOSED", "当前未开放注册")
 	case errors.Is(err, chat.ErrInviteRequired):
 		problem(w, 400, "INVITE_REQUIRED", "请输入邀请码")
+	case errors.Is(err, chat.ErrInviteDigest):
+		problem(w, 400, "INVITE_FORMAT", "请填写创建时 CODE= 后的 26 位邀请码，不能使用 64 位摘要")
 	case errors.Is(err, chat.ErrInvalidInvite):
 		problem(w, 403, "INVITE_INVALID", "邀请码无效或已失效")
 	case errors.Is(err, chat.ErrDuplicate):

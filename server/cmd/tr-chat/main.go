@@ -51,29 +51,29 @@ func runWithOutput(ctx context.Context, args []string, out io.Writer) error {
 		action, args = args[0], args[1:]
 	}
 	flags := flag.NewFlagSet("tr-chat "+action, flag.ContinueOnError)
-	dir := flags.String("data", setting("TR_CHAT_DATA", "data"), "SQLite 数据目录")
-	var addr, account, name, registration string
-	var uses, inviteID int64
-	var ttl time.Duration
+	path := flags.String("config", os.Getenv("TR_CHAT_CONFIG"), "配置文件路径，默认使用程序旁的 config.json")
+	flags.String("data", "", "覆盖配置中的 SQLite 数据目录")
+	var account, name string
+	var inviteID int64
 	switch action {
 	case "serve":
-		flags.StringVar(&addr, "addr", setting("TR_CHAT_ADDR", "127.0.0.1:8080"), "HTTP 监听地址")
-		flags.StringVar(&registration, "registration", setting("TR_CHAT_REGISTRATION", string(chat.RegistrationInvite)), "自主注册模式（open、invite、closed）")
+		flags.String("addr", "", "HTTP 和 WebSocket 监听地址")
+		flags.String("registration", "", "自主注册模式（open、invite、closed）")
 	case "add-user":
 		flags.StringVar(&account, "account", "", "登录账号")
 		flags.StringVar(&name, "name", "", "显示名称，默认使用账号")
 	case "invite-create":
-		flags.Int64Var(&uses, "uses", 1, "允许注册的账号数")
-		flags.DurationVar(&ttl, "ttl", 7*24*time.Hour, "有效期，如 30m、24h、168h")
-	case "invite-list":
-		// Only the common data directory flag applies.
+		flags.Int64("uses", 0, "允许注册的账号数")
+		flags.String("ttl", "", "有效期，如 30m、24h、168h")
+	case "invite-list", "invite-check":
+		// Only common flags apply.
 	case "invite-revoke":
 		flags.Int64Var(&inviteID, "id", 0, "要撤销的邀请码编号")
 	default:
-		return errors.New("可用命令为 serve、add-user、invite-create、invite-list 和 invite-revoke")
+		return errors.New("可用命令为 serve、add-user、invite-create、invite-check、invite-list 和 invite-revoke")
 	}
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "用法: tr-chat [serve | add-user | invite-create | invite-list | invite-revoke] [选项]")
+		fmt.Fprintln(flags.Output(), "用法: tr-chat [serve | add-user | invite-create | invite-check | invite-list | invite-revoke] [选项]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -85,31 +85,41 @@ func runWithOutput(ctx context.Context, args []string, out io.Writer) error {
 	if action == "add-user" && strings.TrimSpace(account) == "" {
 		return errors.New("请通过 -account 指定账号")
 	}
-	mode := chat.RegistrationMode(registration)
-	if action == "serve" && !mode.Valid() {
-		return errors.New("注册模式仅支持 open、invite、closed")
-	}
-	if action == "invite-create" && (uses < 1 || ttl < time.Second) {
-		return errors.New("-uses 必须为正整数，-ttl 至少为 1s")
-	}
 	if action == "invite-revoke" && inviteID < 1 {
 		return errors.New("请使用 -id 指定有效的邀请码编号")
 	}
-	db, err := store.Open(ctx, *dir)
+	file, err := configPath(*path)
+	if err != nil {
+		return fmt.Errorf("定位或创建配置文件失败: %w", err)
+	}
+	cfg, err := readConfig(file)
+	if err != nil {
+		return err
+	}
+	if err := cfg.resolve(flags); err != nil {
+		return fmt.Errorf("配置错误 (%s): %w", file, err)
+	}
+	db, err := store.Open(ctx, cfg.DataDir)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	switch action {
 	case "invite-create":
-		invite, err := chat.New(db).CreateInvite(ctx, uses, ttl)
+		invite, err := chat.New(db).CreateInvite(ctx, cfg.Invite.Uses, cfg.inviteTTL)
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(out, "ID=%d  USES=%d  EXPIRES=%s\nCODE=%s\n", invite.ID, uses, invite.ExpiresAt.Format(time.RFC3339Nano), invite.Code)
+		_, err = fmt.Fprintf(out, "ID=%d  USES=%d  EXPIRES=%s\nCODE=%s\n", invite.ID, cfg.Invite.Uses, invite.ExpiresAt.Format(time.RFC3339Nano), invite.Code)
 		return err
 	case "invite-list":
 		return listInvites(ctx, db, out)
+	case "invite-check":
+		raw, err := readSecret("邀请码（CODE= 后的 26 位字符）")
+		if err != nil {
+			return err
+		}
+		return checkInvite(ctx, db, raw, out)
 	case "invite-revoke":
 		if err := chat.New(db).RevokeInvite(ctx, inviteID); err != nil {
 			return err
@@ -117,7 +127,7 @@ func runWithOutput(ctx context.Context, args []string, out io.Writer) error {
 		_, err = fmt.Fprintf(out, "已撤销邀请码 #%d\n", inviteID)
 		return err
 	case "add-user":
-		password, err := readPassword()
+		password, err := readSecret("密码（至少 8 个字符）")
 		if err != nil {
 			return err
 		}
@@ -128,7 +138,7 @@ func runWithOutput(ctx context.Context, args []string, out io.Writer) error {
 		slog.Info("账号已创建", "userId", id)
 		return nil
 	}
-	lock := flock.New(filepath.Join(*dir, "server.lock"))
+	lock := flock.New(filepath.Join(cfg.DataDir, "server.lock"))
 	ok, err := lock.TryLock()
 	if err != nil {
 		return err
@@ -137,40 +147,55 @@ func runWithOutput(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("此数据目录已有服务在运行")
 	}
 	defer lock.Close()
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listen(cfg.Addr)
 	if err != nil {
 		return err
 	}
-	return serve(ctx, ln, db, mode)
+	slog.Info("已加载配置", "config", file, "data", cfg.DataDir)
+	return serve(ctx, ln, db, chat.RegistrationMode(cfg.Registration))
+}
+
+func listen(addr string) (net.Listener, error) {
+	// Go may otherwise open a dual-stack socket even for the IPv4 wildcard.
+	if host, _, _ := net.SplitHostPort(addr); host == net.IPv4zero.String() {
+		return net.Listen("tcp4", addr)
+	}
+	return net.Listen("tcp", addr)
 }
 
 func listInvites(ctx context.Context, db *store.DB, out io.Writer) error {
-	rows, err := db.Read.ListInvites(ctx)
+	rows, err := chat.New(db).ListInvites(ctx)
 	if err != nil {
 		return err
 	}
-	now := time.Now().UnixMilli()
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tSTATUS\tUSED/MAX\tEXPIRES (UTC)")
+	fmt.Fprintln(w, "ID\tCODE\tSTATUS\tUSED/MAX\tEXPIRES (UTC)")
 	for _, row := range rows {
-		status := "active"
-		switch {
-		case row.RevokedAt.Valid:
-			status = "revoked"
-		case row.ExpiresAt <= now:
-			status = "expired"
-		case row.UsedCount >= row.MaxUses:
-			status = "exhausted"
-		}
-		fmt.Fprintf(w, "%d\t%s\t%d/%d\t%s\n", row.ID, status, row.UsedCount, row.MaxUses, time.UnixMilli(row.ExpiresAt).UTC().Format(time.RFC3339Nano))
+		fmt.Fprintf(w, "%d\t%s\t%s\t%d/%d\t%s\n", row.ID, row.Code, row.Status, row.UsedCount, row.MaxUses, row.ExpiresAt.Format(time.RFC3339Nano))
 	}
 	return w.Flush()
 }
 
-func readPassword() (string, error) {
+func checkInvite(ctx context.Context, db *store.DB, raw string, out io.Writer) error {
+	id, err := chat.New(db).ActiveInviteID(ctx, raw)
+	switch {
+	case errors.Is(err, chat.ErrInviteDigest):
+		return errors.New("输入的是 64 位摘要，请使用创建时 CODE= 后的 26 位原码")
+	case errors.Is(err, chat.ErrInviteRequired):
+		return errors.New("请输入邀请码")
+	case errors.Is(err, chat.ErrInvalidInvite):
+		return errors.New("当前数据库中没有匹配的有效邀请码，请检查原码和 invite-list")
+	case err != nil:
+		return err
+	}
+	_, err = fmt.Fprintf(out, "ID=%d  STATUS=active  未扣除使用次数\n", id)
+	return err
+}
+
+func readSecret(prompt string) (string, error) {
 	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
-		fmt.Fprint(os.Stderr, "密码（至少 8 个字符） ")
+		fmt.Fprint(os.Stderr, prompt, " ")
 		pw, err := term.ReadPassword(fd)
 		fmt.Fprintln(os.Stderr)
 		return string(pw), err
@@ -179,7 +204,10 @@ func readPassword() (string, error) {
 	if scanner.Scan() {
 		return scanner.Text(), nil
 	}
-	return "", errors.New("请从标准输入提供一行密码")
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return "", errors.New("请从标准输入提供一行" + prompt)
 }
 
 func serve(ctx context.Context, ln net.Listener, db *store.DB, mode chat.RegistrationMode) error {

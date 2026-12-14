@@ -13,6 +13,25 @@ import (
 	"github.com/gofrs/flock"
 )
 
+func TestDefaultListener(t *testing.T) {
+	cfg, err := readConfig("config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port, err := net.SplitHostPort(cfg.Addr)
+	if err != nil || port != "8080" {
+		t.Fatalf("unexpected default address %q", cfg.Addr)
+	}
+	ln, err := listen(net.JoinHostPort(host, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if got := ln.Addr().(*net.TCPAddr).IP; !got.Equal(net.IPv4zero) {
+		t.Fatalf("expected all IPv4 interfaces, got %v", got)
+	}
+}
+
 func TestServeAndShutdown(t *testing.T) {
 	dir := t.TempDir()
 	db, err := store.Open(t.Context(), dir)
@@ -20,7 +39,7 @@ func TestServeAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := listen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +68,7 @@ func TestServeAndShutdown(t *testing.T) {
 }
 
 func TestRejectSecondServer(t *testing.T) {
+	isolateConfig(t)
 	dir := t.TempDir()
 	lock := flock.New(filepath.Join(dir, "server.lock"))
 	if ok, err := lock.TryLock(); !ok || err != nil {

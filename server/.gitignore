@@ -10,3 +10,5 @@
 *.test.exe
 coverage.out
 .env
+invite.key
+config.json

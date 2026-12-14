@@ -1,0 +1,9 @@
+{
+  "addr": "0.0.0.0:8080",
+  "dataDir": "data",
+  "registration": "invite",
+  "invite": {
+    "uses": 1,
+    "ttl": "168h"
+  }
+}

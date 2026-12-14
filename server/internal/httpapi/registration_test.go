@@ -1,6 +1,8 @@
 package httpapi_test
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +94,9 @@ func TestInviteRegistrationValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req["inviteCode"] = inv.Code
+	req["inviteCode"] = fmt.Sprintf("%x", sha256.Sum256([]byte(inv.Code)))
+	check(400, "INVITE_FORMAT")
+	req["inviteCode"] = "CODE= " + inv.Code[:8] + "\u200b\n" + inv.Code[8:] + "\ufeff"
 	req["password"] = "short"
 	check(400, "INVALID_REQUEST")
 	req["password"] = uuid.NewString()

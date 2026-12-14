@@ -1,9 +1,9 @@
 -- name: CreateInvite :one
-INSERT INTO registration_invite (code_digest, max_uses, expires_at, created_at)
-VALUES (?, ?, ?, ?) RETURNING id;
+INSERT INTO registration_invite (code_digest, code_ciphertext, max_uses, expires_at, created_at)
+VALUES (?, ?, ?, ?, ?) RETURNING id;
 
 -- name: ListInvites :many
-SELECT id, max_uses, used_count, expires_at, revoked_at, created_at
+SELECT id, max_uses, used_count, expires_at, revoked_at, created_at, code_digest, code_ciphertext
 FROM registration_invite ORDER BY id DESC;
 
 -- name: RevokeInvite :execrows

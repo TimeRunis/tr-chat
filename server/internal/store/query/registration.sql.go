@@ -46,20 +46,22 @@ func (q *Queries) ConsumeInvite(ctx context.Context, arg ConsumeInviteParams) (i
 }
 
 const createInvite = `-- name: CreateInvite :one
-INSERT INTO registration_invite (code_digest, max_uses, expires_at, created_at)
-VALUES (?, ?, ?, ?) RETURNING id
+INSERT INTO registration_invite (code_digest, code_ciphertext, max_uses, expires_at, created_at)
+VALUES (?, ?, ?, ?, ?) RETURNING id
 `
 
 type CreateInviteParams struct {
-	CodeDigest string
-	MaxUses    int64
-	ExpiresAt  int64
-	CreatedAt  int64
+	CodeDigest     string
+	CodeCiphertext []byte
+	MaxUses        int64
+	ExpiresAt      int64
+	CreatedAt      int64
 }
 
 func (q *Queries) CreateInvite(ctx context.Context, arg CreateInviteParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, createInvite,
 		arg.CodeDigest,
+		arg.CodeCiphertext,
 		arg.MaxUses,
 		arg.ExpiresAt,
 		arg.CreatedAt,
@@ -70,17 +72,19 @@ func (q *Queries) CreateInvite(ctx context.Context, arg CreateInviteParams) (int
 }
 
 const listInvites = `-- name: ListInvites :many
-SELECT id, max_uses, used_count, expires_at, revoked_at, created_at
+SELECT id, max_uses, used_count, expires_at, revoked_at, created_at, code_digest, code_ciphertext
 FROM registration_invite ORDER BY id DESC
 `
 
 type ListInvitesRow struct {
-	ID        int64
-	MaxUses   int64
-	UsedCount int64
-	ExpiresAt int64
-	RevokedAt sql.NullInt64
-	CreatedAt int64
+	ID             int64
+	MaxUses        int64
+	UsedCount      int64
+	ExpiresAt      int64
+	RevokedAt      sql.NullInt64
+	CreatedAt      int64
+	CodeDigest     string
+	CodeCiphertext []byte
 }
 
 func (q *Queries) ListInvites(ctx context.Context) ([]ListInvitesRow, error) {
@@ -99,6 +103,8 @@ func (q *Queries) ListInvites(ctx context.Context) ([]ListInvitesRow, error) {
 			&i.ExpiresAt,
 			&i.RevokedAt,
 			&i.CreatedAt,
+			&i.CodeDigest,
+			&i.CodeCiphertext,
 		); err != nil {
 			return nil, err
 		}

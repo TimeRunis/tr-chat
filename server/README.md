@@ -14,13 +14,38 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 另开终端运行 `Invoke-RestMethod http://127.0.0.1:8080/healthz` 检查服务。按 Ctrl+C 停止。Linux 可直接使用 `go build -o bin/tr-chat ./cmd/tr-chat` 构建并运行同名子命令。
 
-| 参数 | 环境变量 | 默认值 |
-| --- | --- | --- |
-| serve 的 `-addr` | TR_CHAT_ADDR | 127.0.0.1:8080 |
-| serve 的 `-registration` | TR_CHAT_REGISTRATION | invite |
-| 所有命令的 `-data` | TR_CHAT_DATA | 当前工作目录下的 data |
+## 配置文件和局域网访问
 
-命令行参数优先。所有命令应使用同一数据目录。初次运行会创建 SQLite 数据库，已有数据库会自动升级到 v3，新增邀请码表。每份数据只允许一个服务进程。升级前建议先停止服务，再备份整个数据目录。
+首次运行服务或管理命令时，程序会在可执行文件旁按[配置模板](cmd/tr-chat/config.example.json)创建 `config.json`。按上面的步骤构建后，编辑 `server/bin/config.json` 即可。升级程序会保留已有文件。修改监听、数据目录或注册模式后需要重启服务。管理命令每次执行都会重新读配置。
+
+```json
+{
+  "addr": "0.0.0.0:8080",
+  "dataDir": "data",
+  "registration": "invite",
+  "invite": {
+    "uses": 1,
+    "ttl": "168h"
+  }
+}
+```
+
+| 配置项 | 临时覆盖参数 | 环境变量 | 用途 |
+| --- | --- | --- | --- |
+| 配置文件路径 | `-config` | TR_CHAT_CONFIG | 指定已有 JSON 文件，适用于全部命令 |
+| `addr` | `serve -addr` | TR_CHAT_ADDR | HTTP 和 WebSocket 共用的地址及端口 |
+| `dataDir` | `-data` | TR_CHAT_DATA | SQLite 数据库和本机邀请码密钥所在目录 |
+| `registration` | `serve -registration` | TR_CHAT_REGISTRATION | open、invite 或 closed |
+| `invite.uses` | `invite-create -uses` | TR_CHAT_INVITE_USES | 新邀请码可用次数，正整数 |
+| `invite.ttl` | `invite-create -ttl` | TR_CHAT_INVITE_TTL | 新邀请码有效期，至少 1 秒，例如 30m、24h、168h |
+
+优先级从高到低为命令行、环境变量、配置文件。显式指定的文件不存在、存在未知字段或有效配置值非法时会报错。使用 UTF-8 JSON。Windows 路径可写成 `"D:/ChatData"`。使用 `go run` 时建议指定持久配置文件，如 `go run ./cmd/tr-chat serve -config ./bin/config.json`，避免使用临时构建目录。
+
+**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v4。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+
+**局域网访问**　默认 `0.0.0.0:8080` 监听所有 IPv4 网卡。用 `ipconfig` 查看服务器在局域网内的 IPv4 地址。假设地址为 `192.168.1.177`，在另一台设备上打开 `http://192.168.1.177:8080/healthz`，确认 `data.status` 为 `ok`。Flutter 的服务器地址填写 `http://192.168.1.177:8080`，WebSocket 使用 `ws://192.168.1.177:8080/ws/v1`。
+
+所有 IPv4 网卡也可能包括公网或 VPN 网卡。仅限局域网时可将 `addr` 改为服务器的内网 IP 和端口，防火墙只允许受信网段访问该 TCP 端口。如需限制为本机访问，使用 `127.0.0.1:8080`。HTTP 和 WS 为明文，限可信网络联调使用。浏览器登录需要同源 HTTPS 和 WSS，详见下方客户端联调说明。
 
 ## 注册与邀请码
 
@@ -32,7 +57,7 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 | 邀请码注册 | `.\bin\tr-chat.exe serve -registration invite` | 还需提交有效邀请码 |
 | 关闭注册 | `.\bin\tr-chat.exe serve -registration closed` | 拒绝自主注册，本机管理命令仍可创建账号 |
 
-服务运行期间，可在同一目录另开终端执行 `invite-create`、`invite-list` 和 `invite-revoke -id 编号` 管理邀请码。邀请码明文仅在创建时显示。所有模式均可通过 `.\bin\tr-chat.exe add-user -account alice -name Alice` 手工建号，密码从终端输入。
+服务运行期间可另开终端使用 `invite-create`、`invite-list`、`invite-check` 和 `invite-revoke -id 编号`。从列表中复制状态为 `active` 的 **CODE 列**给受邀用户。旧版只保留摘要的记录显示 `[legacy]`。所有模式均可通过 `.\bin\tr-chat.exe add-user -account alice -name Alice` 手工建号，密码从终端输入。
 
 客户端先请求 GET `/api/v1/registration` 获取当前模式，再用 POST `/api/v1/register` 注册。成功后用 POST `/api/v1/session` 登录。
 

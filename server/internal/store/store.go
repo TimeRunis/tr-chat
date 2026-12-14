@@ -29,6 +29,7 @@ type write struct {
 }
 
 type DB struct {
+	dir          string
 	read, writer *sql.DB
 	Read         *query.Queries
 	queue        chan write
@@ -74,10 +75,12 @@ func Open(ctx context.Context, dir string) (*DB, error) {
 		writer.Close()
 		return nil, err
 	}
-	db := &DB{read: reader, writer: writer, Read: query.New(reader), queue: make(chan write, 128), stopped: make(chan struct{})}
+	db := &DB{dir: abs, read: reader, writer: writer, Read: query.New(reader), queue: make(chan write, 128), stopped: make(chan struct{})}
 	go db.run()
 	return db, nil
 }
+
+func (db *DB) DataDir() string { return db.dir }
 
 func migrate(ctx context.Context, db *sql.DB) error {
 	files, err := migrations.ReadDir("migrations")

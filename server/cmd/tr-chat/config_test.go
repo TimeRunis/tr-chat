@@ -1,0 +1,133 @@
+package main
+
+import (
+	"bytes"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func isolateConfig(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"CONFIG", "ADDR", "REGISTRATION", "DATA", "INVITE_USES", "INVITE_TTL"} {
+		t.Setenv("TR_CHAT_"+key, "")
+	}
+	t.Setenv("TR_CHAT_CONFIG", "config.example.json")
+}
+
+func TestBootstrapConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := ensureConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, configTemplate) {
+		t.Fatal("missing default config", err)
+	}
+	edited := bytes.Replace(configTemplate, []byte("8080"), []byte("9580"), 1)
+	if err := os.WriteFile(path, edited, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, edited) {
+		t.Fatal("config changes were lost", err)
+	}
+}
+
+func TestConfigPrecedence(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "custom.json")
+	file := "\ufeff" + `{"addr":"127.0.0.1:9100","dataDir":"db","registration":"closed","invite":{"uses":8,"ttl":"6h"}}`
+	if err := os.WriteFile(path, []byte(file), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(addr, mode, data string, uses int64, ttl time.Duration, args ...string) {
+		t.Helper()
+		cfg, err := readConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		flags := flag.NewFlagSet("test", flag.ContinueOnError)
+		for _, name := range []string{"addr", "data", "registration", "ttl", "uses"} {
+			flags.String(name, "", "")
+		}
+		if err := flags.Parse(args); err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.resolve(flags); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Addr != addr || cfg.Registration != mode || cfg.DataDir != data || cfg.Invite.Uses != uses || cfg.inviteTTL != ttl {
+			t.Fatalf("unexpected effective settings: %+v", cfg)
+		}
+	}
+	check("127.0.0.1:9100", "closed", filepath.Join(dir, "db"), 8, 6*time.Hour)
+	t.Setenv("TR_CHAT_ADDR", "127.0.0.1:9200")
+	t.Setenv("TR_CHAT_REGISTRATION", "open")
+	t.Setenv("TR_CHAT_DATA", "env")
+	t.Setenv("TR_CHAT_INVITE_USES", "9")
+	t.Setenv("TR_CHAT_INVITE_TTL", "4h")
+	check("127.0.0.1:9200", "open", "env", 9, 4*time.Hour)
+	check("127.0.0.1:9300", "invite", "cli", 3, 30*time.Minute,
+		"-addr", "127.0.0.1:9300", "-registration", "invite", "-data", "cli", "-uses", "3", "-ttl", "30m")
+}
+
+func TestConfigForManagementCommands(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "chat.json")
+	file := `{"addr":"127.0.0.1:9900","dataDir":"local","registration":"invite","invite":{"uses":5,"ttl":"2h"}}`
+	if err := os.WriteFile(path, []byte(file), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TR_CHAT_CONFIG", filepath.Join(dir, "missing.json"))
+	var out bytes.Buffer
+	if err := runWithOutput(t.Context(), []string{"invite-create", "-config", path}, &out); err != nil || !strings.Contains(out.String(), "USES=5") {
+		t.Fatal("failed to use explicit config", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "local", "chat.db")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TR_CHAT_CONFIG", path)
+	t.Chdir(t.TempDir())
+	out.Reset()
+	if err := runWithOutput(t.Context(), []string{"invite-list"}, &out); err != nil || !strings.Contains(out.String(), "0/5") {
+		t.Fatal("failed to find invitation from another working directory", err)
+	}
+}
+
+func TestInvalidConfigFailsBeforeOpeningDB(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing.json")
+	runCommand := func() error {
+		return runWithOutput(t.Context(), []string{"invite-list", "-config", path}, io.Discard)
+	}
+	if runCommand() == nil {
+		t.Fatal("explicit config path should be required")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("created a missing explicit config")
+	}
+	for _, edit := range [][2]string{
+		{"8080", "65536"}, {"8080", "invalid"}, {`"data"`, `""`}, {`"invite"`, `"unknown"`},
+		{`"uses": 1`, `"uses": 0`}, {"168h", "0s"}, {"dataDir", "dataDirTypo"}, {"}", "} {}"},
+	} {
+		data := strings.Replace(string(configTemplate), edit[0], edit[1], 1)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := runCommand(); err == nil {
+			t.Errorf("accepted invalid config change %v", edit)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "data")); !os.IsNotExist(err) {
+		t.Fatal("invalid configuration created a data directory")
+	}
+}
