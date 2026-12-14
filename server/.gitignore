@@ -1,0 +1,12 @@
+/data/
+/bin/
+/tr-chat
+/tr-chat.exe
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.test
+*.test.exe
+coverage.out
+.env

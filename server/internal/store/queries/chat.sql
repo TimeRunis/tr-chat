@@ -1,0 +1,103 @@
+-- name: CreateDirect :exec
+INSERT INTO conversation(kind, direct_key, creator_id, client_request_id, created_at, last_activity_at)
+VALUES ('direct',?,?,?,?,?);
+
+-- name: CreatedConversation :one
+SELECT id, direct_key FROM conversation WHERE creator_id=? AND client_request_id=?;
+
+-- name: DirectID :one
+SELECT id FROM conversation WHERE direct_key=?;
+
+-- name: AddMember :exec
+INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,read_seq,created_at)
+VALUES (?,?,?,'member',1,0,?);
+
+-- name: DisplayName :one
+SELECT display_name FROM chat_user WHERE id=? AND status='active';
+
+-- name: Member :one
+SELECT membership_id, visible_from_seq FROM conversation_member WHERE conversation_id=? AND user_id=? AND active=1;
+
+-- name: ConversationRows :many
+SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,
+       m.read_seq,m.sent_count,m.sent_at_read,u.display_name,
+       msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at
+FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
+JOIN conversation_member peer ON peer.conversation_id=c.id AND peer.user_id!=m.user_id
+JOIN chat_user u ON u.id=peer.user_id
+LEFT JOIN message msg ON msg.conversation_id=c.id AND msg.seq=c.latest_seq AND msg.seq>=m.visible_from_seq
+WHERE m.user_id=sqlc.arg(user_id) AND m.active=1 AND c.kind='direct'
+AND (CAST(sqlc.arg(targets) AS TEXT)='[]' OR c.id IN (SELECT value FROM json_each(sqlc.arg(targets))))
+AND (c.last_activity_at,c.id)<(sqlc.arg(cursor_time),sqlc.arg(cursor_id))
+ORDER BY c.last_activity_at DESC,c.id DESC LIMIT sqlc.arg(page_size);
+
+-- name: Progress :many
+SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read
+FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
+WHERE m.user_id=? AND m.active=1 AND m.conversation_id>?
+ORDER BY m.conversation_id LIMIT ?;
+
+-- name: PriorMessage :one
+SELECT * FROM message WHERE sender_id=? AND client_message_id=?;
+
+-- name: AdvanceConversation :one
+UPDATE conversation SET latest_seq=latest_seq+1,last_activity_at=? WHERE id=? RETURNING latest_seq;
+
+-- name: AdvanceSender :one
+UPDATE conversation_member SET sent_count=sent_count+1 WHERE conversation_id=? AND user_id=? RETURNING sent_count;
+
+-- name: InsertText :one
+INSERT INTO message(conversation_id,seq,sender_id,membership_id,sender_ordinal,client_message_id,request_digest,kind,body,created_at)
+VALUES (?,?,?,?,?,?,?,'text',?,?) RETURNING *;
+
+-- name: Older :many
+SELECT * FROM message WHERE conversation_id=sqlc.arg(conversation_id) AND seq>=sqlc.arg(start_seq) AND seq<sqlc.arg(before_seq)
+ORDER BY seq DESC LIMIT sqlc.arg(page_size);
+
+-- name: Newer :many
+SELECT * FROM message WHERE conversation_id=sqlc.arg(conversation_id) AND seq>=sqlc.arg(start_seq) AND seq>sqlc.arg(after_seq)
+ORDER BY seq LIMIT sqlc.arg(page_size);
+
+-- name: EnqueueMessage :exec
+INSERT INTO outbox_event(event_type,resource_id,available_at,created_at)
+VALUES ('message.created',?,?,?);
+
+-- name: ReadState :one
+SELECT c.latest_seq,m.membership_id,m.read_seq,m.sent_count,m.sent_at_read
+FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
+WHERE m.conversation_id=? AND m.user_id=? AND m.active=1;
+
+-- name: SentAt :one
+SELECT sender_ordinal FROM message
+WHERE conversation_id=? AND sender_id=? AND membership_id=? AND seq<=?
+ORDER BY seq DESC LIMIT 1;
+
+-- name: AdvanceRead :exec
+UPDATE conversation_member SET read_seq=?,sent_at_read=?
+WHERE conversation_id=? AND user_id=? AND membership_id=? AND active=1;
+
+-- name: EnqueueRead :exec
+INSERT INTO outbox_event(event_type,resource_id,recipient_id,membership_id,available_at,created_at)
+VALUES ('read.updated',?,?,?,?,?);
+
+-- name: Pending :many
+SELECT id, resource_id, event_type, recipient_id, membership_id, created_at
+FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated')
+AND available_at<=? ORDER BY available_at,id LIMIT 32;
+
+-- name: ByID :one
+SELECT * FROM message WHERE id=?;
+
+-- name: Recipients :many
+SELECT m.user_id,m.membership_id, s.id AS device_id
+FROM conversation_member m JOIN device_session s ON s.user_id=m.user_id
+JOIN chat_user u ON u.id=m.user_id
+WHERE m.conversation_id=? AND m.active=1 AND m.visible_from_seq<=?
+AND u.status='active' AND s.revoked_at IS NULL AND s.expires_at>?;
+
+-- name: Delivered :exec
+UPDATE outbox_event SET state='done' WHERE id IN (sqlc.slice('ids'));
+
+-- name: Devices :many
+SELECT s.id FROM device_session s JOIN chat_user u ON u.id=s.user_id
+WHERE s.user_id=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.status='active';
