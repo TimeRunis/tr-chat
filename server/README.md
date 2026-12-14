@@ -1,6 +1,6 @@
 # TR Chat Light
 
-Go 1.27 单机聊天服务。当前支持本机创建账号、设备登录、双人文本会话、WebSocket 推送、已读进度、历史分页与断线补拉。群聊和文件传输仍在规划中。
+Go 1.27 单机聊天服务。当前支持本机创建账号、设备登录、文本单聊与群聊、群管理、WebSocket 推送、已读进度、历史分页与断线补拉。文件传输仍在规划中。
 
 ## 本地运行
 
@@ -33,6 +33,35 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 5. POST `/api/v1/conversations/{id}/messages` 提交 membershipId、clientMessageId、type 为 text 和 text。正文最多 16 KiB。客户端请求编号采用小写标准 UUID，同一条消息重试沿用原编号。
 6. GET 同一地址取最新页。用 beforeSeq 向前翻页或 afterSeq 向后补齐。两种参数均不含边界，互斥。默认 30 条，上限 100 条。
 7. GET `/api/v1/conversations` 查看会话摘要，GET `/api/v1/sync/conversations` 核对进度。PUT `/api/v1/conversations/{id}/read` 提交 membershipId 和 readSeq。ID、序号和未读数在 JSON 中均为字符串。
+
+## 群聊与权限
+
+新建群时创建者自动成为唯一群主，其他人以普通成员身份加入。管理权限分两级。群主与管理员都能修改群名、添加成员和移除普通成员。**群主独有解散群和任免管理员两项权限。**
+
+| 操作 | 群主 owner | 管理员 admin | 普通成员 member |
+| --- | --- | --- | --- |
+| 收发消息、查看本次入群后的历史和成员列表 | 可 | 可 | 可 |
+| 修改群名、添加成员、移除普通成员 | 可 | 可 | 否 |
+| 任命或撤销管理员、解散群 | 可 | 否 | 否 |
+| 自行退群 | 需解散群 | 可 | 可 |
+
+不能直接移除管理员。群主如需移除某位管理员，应先撤销其管理权限。群主不能被降级或移除。服务端在同一个写事务内核对当前角色和执行变更，降级立即生效。
+
+路径均以 `/api/v1/conversations` 为前缀。群会话摘要与进度中的 role 表示当前账号的角色。所有管理请求均使用**操作者本人**的 membershipId，DELETE 放在查询参数，其余放在 JSON 请求体。
+
+| 操作 | 方法与路径 | 参数 |
+| --- | --- | --- |
+| 建群 | POST 前缀本身 | kind 取 group，clientRequestId 为 UUID，title 为 1 至 100 个字符，memberIds 为字符串 ID 数组。可先建群再添加成员 |
+| 查看成员 | GET `/{id}/members` | 返回 items，包含 userId、displayName、role、membershipId |
+| 修改群名 | PATCH `/{id}` | membershipId、title |
+| 加入成员 | POST `/{id}/members` | membershipId、userId。重复添加保留原角色和进度 |
+| 任免管理员 | PUT `/{id}/members/{uid}/role` | membershipId、role。admin 为任命，member 为撤销 |
+| 移除或退群 | DELETE `/{id}/members/{uid}` | membershipId。uid 为自己时表示退群 |
+| 解散群 | DELETE `/{id}` | membershipId。关闭会话并停用全体成员，保留数据库历史 |
+
+群消息沿用单聊的消息、已读和历史接口。成员或群信息发生变化时，WebSocket 推送 conversation.changed，包含 conversationId、membershipId、active。active 为 true 时刷新摘要和成员列表，为 false 时清除对应加入身份的会话缓存。旧通知不得删除重新入群后产生的新身份。退群再加入会生成新 membershipId，已读位置从新加入时开始。
+
+角色权限不足返回 403 / GROUP_FORBIDDEN，过期或不属于本人的加入身份返回 403 / MEMBERSHIP_INVALID。原有数据库下次启动时自动从 v1 升级到 v2，升级前建议停服备份。
 
 ## 开发与检查
 

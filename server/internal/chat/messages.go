@@ -130,12 +130,12 @@ func (s *Service) History(ctx context.Context, uid, cid, before, after, limit in
 	}
 	var rows []query.Message
 	if after >= 0 {
-		rows, err = s.db.Read.Newer(ctx, query.NewerParams{ConversationID: cid, StartSeq: member.VisibleFromSeq, AfterSeq: after, PageSize: limit + 1})
+		rows, err = s.db.Read.Newer(ctx, query.NewerParams{ConversationID: cid, StartSeq: member.VisibleFromSeq, AfterSeq: after, ViewerMembership: member.MembershipID, PageSize: limit + 1})
 	} else {
 		if before == 0 {
 			before = math.MaxInt64
 		}
-		rows, err = s.db.Read.Older(ctx, query.OlderParams{ConversationID: cid, StartSeq: member.VisibleFromSeq, BeforeSeq: before, PageSize: limit + 1})
+		rows, err = s.db.Read.Older(ctx, query.OlderParams{ConversationID: cid, StartSeq: member.VisibleFromSeq, BeforeSeq: before, ViewerMembership: member.MembershipID, PageSize: limit + 1})
 	}
 	if err != nil {
 		return out, err
@@ -158,6 +158,8 @@ func (s *Service) History(ctx context.Context, uid, cid, before, after, limit in
 
 type Progress struct {
 	ID         int64  `json:"conversationId,string"`
+	Role       string `json:"role,omitempty"`
+	Title      string `json:"title,omitempty"`
 	Membership string `json:"membershipId"`
 	Visible    int64  `json:"visibleFromSeq,string"`
 	Latest     int64  `json:"latestSeq,string"`
@@ -168,7 +170,6 @@ type Progress struct {
 type Summary struct {
 	Progress
 	Kind     string    `json:"kind"`
-	Title    string    `json:"title"`
 	Last     *Message  `json:"lastMessage"`
 	ActiveAt time.Time `json:"lastActivityAt"`
 }
@@ -190,7 +191,12 @@ func (s *Service) Sync(ctx context.Context, uid, cursor, limit int64) (Page[Prog
 			out.More = true
 			break
 		}
-		out.Items = append(out.Items, progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead))
+		p := progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead)
+		if r.Kind == "group" {
+			p.Role = r.Role
+			p.Title = r.Title.String
+		}
+		out.Items = append(out.Items, p)
 	}
 	return out, nil
 }
@@ -215,7 +221,11 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 			out.More = true
 			break
 		}
-		item := Summary{Progress: progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead), Kind: r.Kind, Title: r.DisplayName, ActiveAt: time.UnixMilli(r.LastActivityAt).UTC()}
+		item := Summary{Progress: progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead), Kind: r.Kind, ActiveAt: time.UnixMilli(r.LastActivityAt).UTC()}
+		item.Title = r.DisplayName
+		if r.Kind == "group" {
+			item.Role = r.Role
+		}
 		if r.LastID.Valid {
 			item.Last = &Message{ID: r.LastID.Int64, ConversationID: r.ID, Seq: r.LatestSeq, SenderID: r.SenderID.Int64, ClientID: r.ClientMessageID.String, Type: "text", Text: r.Body.String, CreatedAt: time.UnixMilli(r.CreatedAt.Int64).UTC()}
 		}
@@ -270,6 +280,10 @@ func (s *Service) Direct(ctx context.Context, uid, peer int64, requestID string)
 	if err != nil {
 		return Summary{}, err
 	}
+	return s.summary(ctx, uid, cid)
+}
+
+func (s *Service) summary(ctx context.Context, uid, cid int64) (Summary, error) {
 	result, err := s.List(ctx, uid, []int64{cid}, math.MaxInt64, math.MaxInt64, 1)
 	if err != nil {
 		return Summary{}, err

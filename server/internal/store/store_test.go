@@ -1,9 +1,12 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
-	"github.com/TimeRunis/tr-chat/server/internal/store/query"
+	"path/filepath"
 	"testing"
+
+	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 )
 
 func TestOpenAndRollback(t *testing.T) {
@@ -19,7 +22,7 @@ func TestOpenAndRollback(t *testing.T) {
 		t.Fatal(mode, err)
 	}
 	for sql, want := range map[string]int{
-		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 1, "PRAGMA query_only": 1,
+		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 2, "PRAGMA query_only": 1,
 		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 7,
 	} {
 		var n int
@@ -50,5 +53,54 @@ func TestOpenAndRollback(t *testing.T) {
 	if other, err := Open(ctx, dir); err == nil {
 		other.Close()
 		t.Fatal("opened an unknown schema")
+	}
+}
+
+func TestUpgradePreservesDirectChat(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	legacy, err := sql.Open("sqlite", filepath.Join(dir, "chat.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	schema, err := migrations.ReadFile("migrations/001_initial.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = legacy.Exec(string(schema)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = legacy.Exec(`
+	INSERT INTO chat_user(account_key,display_name,password_hash,created_at)
+	VALUES ('a','A','unused',1), ('b','B','unused',1);
+	INSERT INTO conversation(kind,direct_key,creator_id,client_request_id,latest_seq,last_activity_at,created_at)
+	VALUES ('direct','1/2',1,'request',1,2,1);
+	INSERT INTO conversation_member(conversation_id,user_id,role,membership_id,visible_from_seq,read_seq,sent_count,created_at)
+	VALUES (1,1,'member','first',1,0,1,1),(1,2,'member','second',1,1,0,1);
+	INSERT INTO message(conversation_id,seq,sender_id,membership_id,sender_ordinal,client_message_id,request_digest,kind,body,created_at)
+	VALUES (1,1,1,'first',1,'client-1','digest','text','原有单聊',2);
+	PRAGMA user_version=1;`); err != nil {
+		t.Fatal(err)
+	}
+	if err = legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	state, err := db.Read.ReadState(ctx, query.ReadStateParams{ConversationID: 1, UserID: 2})
+	if err != nil || state.MembershipID != "second" || state.ReadSeq != 1 || state.LatestSeq != 1 {
+		t.Fatal(state, err)
+	}
+	peer, err := db.Read.ReadState(ctx, query.ReadStateParams{ConversationID: 1, UserID: 1})
+	if err != nil || peer.SentCount != 1 || peer.MembershipID != "first" {
+		t.Fatal(peer, err)
+	}
+	msg, err := db.Read.ByID(ctx, 1)
+	if err != nil || msg.Body.String != "原有单聊" {
+		t.Fatal(msg, err)
 	}
 }

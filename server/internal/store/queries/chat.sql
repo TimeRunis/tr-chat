@@ -3,7 +3,7 @@ INSERT INTO conversation(kind, direct_key, creator_id, client_request_id, create
 VALUES ('direct',?,?,?,?,?);
 
 -- name: CreatedConversation :one
-SELECT id, direct_key FROM conversation WHERE creator_id=? AND client_request_id=?;
+SELECT id, direct_key, creation_digest, dissolved_at FROM conversation WHERE creator_id=? AND client_request_id=?;
 
 -- name: DirectID :one
 SELECT id FROM conversation WHERE direct_key=?;
@@ -19,22 +19,22 @@ SELECT display_name FROM chat_user WHERE id=? AND status='active';
 SELECT membership_id, visible_from_seq FROM conversation_member WHERE conversation_id=? AND user_id=? AND active=1;
 
 -- name: ConversationRows :many
-SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,
-       m.read_seq,m.sent_count,m.sent_at_read,u.display_name,
+SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,m.role,
+       m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
        msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
-JOIN conversation_member peer ON peer.conversation_id=c.id AND peer.user_id!=m.user_id
-JOIN chat_user u ON u.id=peer.user_id
+LEFT JOIN conversation_member peer ON c.kind='direct' AND peer.conversation_id=c.id AND peer.user_id!=m.user_id
+LEFT JOIN chat_user u ON u.id=peer.user_id
 LEFT JOIN message msg ON msg.conversation_id=c.id AND msg.seq=c.latest_seq AND msg.seq>=m.visible_from_seq
-WHERE m.user_id=sqlc.arg(user_id) AND m.active=1 AND c.kind='direct'
+WHERE m.user_id=sqlc.arg(user_id) AND m.active=1 AND c.dissolved_at IS NULL
 AND (CAST(sqlc.arg(targets) AS TEXT)='[]' OR c.id IN (SELECT value FROM json_each(sqlc.arg(targets))))
 AND (c.last_activity_at,c.id)<(sqlc.arg(cursor_time),sqlc.arg(cursor_id))
 ORDER BY c.last_activity_at DESC,c.id DESC LIMIT sqlc.arg(page_size);
 
 -- name: Progress :many
-SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read
+SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,m.role
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
-WHERE m.user_id=? AND m.active=1 AND m.conversation_id>?
+WHERE m.user_id=? AND m.active=1 AND m.conversation_id>? AND c.dissolved_at IS NULL
 ORDER BY m.conversation_id LIMIT ?;
 
 -- name: PriorMessage :one
@@ -51,11 +51,15 @@ INSERT INTO message(conversation_id,seq,sender_id,membership_id,sender_ordinal,c
 VALUES (?,?,?,?,?,?,?,'text',?,?) RETURNING *;
 
 -- name: Older :many
-SELECT * FROM message WHERE conversation_id=sqlc.arg(conversation_id) AND seq>=sqlc.arg(start_seq) AND seq<sqlc.arg(before_seq)
+SELECT msg.* FROM message msg WHERE msg.conversation_id=sqlc.arg(conversation_id) AND msg.seq>=sqlc.arg(start_seq) AND msg.seq<sqlc.arg(before_seq)
+AND EXISTS (SELECT 1 FROM conversation_member v WHERE v.conversation_id=sqlc.arg(conversation_id)
+    AND v.membership_id=sqlc.arg(viewer_membership) AND v.active=1)
 ORDER BY seq DESC LIMIT sqlc.arg(page_size);
 
 -- name: Newer :many
-SELECT * FROM message WHERE conversation_id=sqlc.arg(conversation_id) AND seq>=sqlc.arg(start_seq) AND seq>sqlc.arg(after_seq)
+SELECT msg.* FROM message msg WHERE msg.conversation_id=sqlc.arg(conversation_id) AND msg.seq>=sqlc.arg(start_seq) AND msg.seq>sqlc.arg(after_seq)
+AND EXISTS (SELECT 1 FROM conversation_member v WHERE v.conversation_id=sqlc.arg(conversation_id)
+    AND v.membership_id=sqlc.arg(viewer_membership) AND v.active=1)
 ORDER BY seq LIMIT sqlc.arg(page_size);
 
 -- name: EnqueueMessage :exec
@@ -82,7 +86,7 @@ VALUES ('read.updated',?,?,?,?,?);
 
 -- name: Pending :many
 SELECT id, resource_id, event_type, recipient_id, membership_id, created_at
-FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated')
+FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed')
 AND available_at<=? ORDER BY available_at,id LIMIT 32;
 
 -- name: ByID :one

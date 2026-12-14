@@ -54,7 +54,13 @@ func New(db *store.DB) *API {
 		r.Get("/session", a.auth(func(w http.ResponseWriter, r *http.Request, s chat.Session) { success(w, s) }))
 		r.Delete("/session", a.auth(a.logout))
 		r.Get("/users", a.auth(a.lookup))
-		r.Post("/conversations", a.auth(a.direct))
+		r.Post("/conversations", a.auth(a.createConversation))
+		r.Patch("/conversations/{id}", a.auth(a.renameGroup))
+		r.Delete("/conversations/{id}", a.auth(a.dissolveGroup))
+		r.Get("/conversations/{id}/members", a.auth(a.members))
+		r.Post("/conversations/{id}/members", a.auth(a.addMember))
+		r.Delete("/conversations/{id}/members/{uid}", a.auth(a.removeMember))
+		r.Put("/conversations/{id}/members/{uid}/role", a.auth(a.setRole))
 		r.Get("/conversations", a.auth(a.list))
 		r.Get("/sync/conversations", a.auth(a.progress))
 		r.Get("/conversations/{id}/messages", a.auth(a.history))
@@ -114,6 +120,8 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 401, "SESSION_EXPIRED", "请重新登录")
 	case errors.Is(err, chat.ErrMember):
 		problem(w, 403, "MEMBERSHIP_INVALID", "会话成员身份无效")
+	case errors.Is(err, chat.ErrForbidden):
+		problem(w, 403, "GROUP_FORBIDDEN", "没有该群管理权限")
 	case errors.Is(err, chat.ErrNotFound):
 		problem(w, 404, "NOT_FOUND", "资源不可见")
 	case errors.Is(err, chat.ErrConflict):
@@ -217,20 +225,32 @@ func (a *API) lookup(w http.ResponseWriter, r *http.Request, s chat.Session) {
 	success(w, u)
 }
 
-func (a *API) direct(w http.ResponseWriter, r *http.Request, s chat.Session) {
+func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.Session) {
 	var in struct {
-		Kind     string `json:"kind"`
-		PeerID   int64  `json:"peerId,string"`
-		ClientID string `json:"clientRequestId"`
+		Kind      string   `json:"kind"`
+		PeerID    int64    `json:"peerId,string"`
+		ClientID  string   `json:"clientRequestId"`
+		Title     string   `json:"title"`
+		MemberIDs []string `json:"memberIds"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Kind != "direct" {
+	var item chat.Summary
+	var err error
+	switch {
+	case in.Kind == "direct" && in.Title == "" && in.MemberIDs == nil:
+		item, err = a.service.Direct(r.Context(), s.ID, in.PeerID, in.ClientID)
+	case in.Kind == "group" && in.PeerID == 0:
+		ids := make([]int64, len(in.MemberIDs))
+		for i, id := range in.MemberIDs {
+			ids[i] = number(id, 0)
+		}
+		item, err = a.service.CreateGroup(r.Context(), s.ID, in.ClientID, in.Title, ids)
+	default:
 		failure(w, chat.ErrInvalid)
 		return
 	}
-	item, err := a.service.Direct(r.Context(), s.ID, in.PeerID, in.ClientID)
 	if err != nil {
 		failure(w, err)
 		return

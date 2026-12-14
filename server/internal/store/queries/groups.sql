@@ -1,0 +1,56 @@
+-- name: CreateGroup :one
+INSERT INTO conversation(kind,title,creator_id,client_request_id,creation_digest,created_at,last_activity_at)
+VALUES ('group',?,?,?,?,?,?) RETURNING id;
+
+-- name: GroupActor :one
+SELECT m.role,m.membership_id,c.latest_seq
+FROM conversation_member m JOIN conversation c ON c.id=m.conversation_id
+WHERE m.conversation_id=? AND m.user_id=? AND m.active=1
+AND c.kind='group' AND c.dissolved_at IS NULL;
+
+-- name: GroupRoster :many
+SELECT m.user_id,m.role,m.membership_id,u.display_name
+FROM conversation_member m JOIN chat_user u ON u.id=m.user_id
+WHERE m.conversation_id=sqlc.arg(cid) AND m.active=1
+AND EXISTS (
+    SELECT 1 FROM conversation_member viewer JOIN conversation c ON c.id=viewer.conversation_id
+    WHERE viewer.conversation_id=sqlc.arg(cid) AND viewer.user_id=sqlc.arg(viewer_id)
+      AND viewer.active=1 AND c.kind='group' AND c.dissolved_at IS NULL
+)
+ORDER BY m.user_id;
+
+-- name: JoinGroup :exec
+INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,read_seq,created_at)
+VALUES (?,?,?,?,?,?,?)
+ON CONFLICT(conversation_id,user_id) DO UPDATE SET
+    membership_id=excluded.membership_id,role=excluded.role,active=1,
+    visible_from_seq=excluded.visible_from_seq,read_seq=excluded.read_seq,
+    sent_count=0,sent_at_read=0,created_at=excluded.created_at
+WHERE conversation_member.active=0;
+
+-- name: GroupMember :one
+SELECT m.user_id,m.role,m.membership_id,u.display_name
+FROM conversation_member m JOIN chat_user u ON u.id=m.user_id
+WHERE m.conversation_id=? AND m.user_id=? AND m.active=1;
+
+-- name: RenameGroup :exec
+UPDATE conversation SET title=? WHERE id=? AND kind='group' AND dissolved_at IS NULL;
+
+-- name: ChangeGroupRole :exec
+UPDATE conversation_member SET role=?
+WHERE conversation_id=? AND user_id=? AND active=1 AND role!='owner';
+
+-- name: RemoveGroupMember :exec
+UPDATE conversation_member SET active=0
+WHERE conversation_id=? AND user_id=? AND active=1 AND role!='owner';
+
+-- name: DissolveGroup :exec
+UPDATE conversation SET dissolved_at=? WHERE id=? AND kind='group' AND dissolved_at IS NULL;
+
+-- name: DeactivateGroup :exec
+UPDATE conversation_member SET active=0 WHERE conversation_id=? AND active=1;
+
+-- name: EnqueueGroupChanges :exec
+INSERT INTO outbox_event(event_type,resource_id,recipient_id,membership_id,available_at,created_at)
+SELECT 'conversation.changed',conversation_id,user_id,membership_id,sqlc.arg(event_time),sqlc.arg(event_time)
+FROM conversation_member WHERE conversation_id=sqlc.arg(cid) AND active=1;

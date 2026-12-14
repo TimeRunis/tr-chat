@@ -114,14 +114,14 @@ func (q *Queries) ByID(ctx context.Context, id int64) (Message, error) {
 }
 
 const conversationRows = `-- name: ConversationRows :many
-SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,
-       m.read_seq,m.sent_count,m.sent_at_read,u.display_name,
+SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,m.membership_id,m.visible_from_seq,m.role,
+       m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
        msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
-JOIN conversation_member peer ON peer.conversation_id=c.id AND peer.user_id!=m.user_id
-JOIN chat_user u ON u.id=peer.user_id
+LEFT JOIN conversation_member peer ON c.kind='direct' AND peer.conversation_id=c.id AND peer.user_id!=m.user_id
+LEFT JOIN chat_user u ON u.id=peer.user_id
 LEFT JOIN message msg ON msg.conversation_id=c.id AND msg.seq=c.latest_seq AND msg.seq>=m.visible_from_seq
-WHERE m.user_id=?1 AND m.active=1 AND c.kind='direct'
+WHERE m.user_id=?1 AND m.active=1 AND c.dissolved_at IS NULL
 AND (CAST(?2 AS TEXT)='[]' OR c.id IN (SELECT value FROM json_each(?2)))
 AND (c.last_activity_at,c.id)<(?3,?4)
 ORDER BY c.last_activity_at DESC,c.id DESC LIMIT ?5
@@ -142,6 +142,7 @@ type ConversationRowsRow struct {
 	LastActivityAt  int64
 	MembershipID    string
 	VisibleFromSeq  int64
+	Role            string
 	ReadSeq         int64
 	SentCount       int64
 	SentAtRead      int64
@@ -175,6 +176,7 @@ func (q *Queries) ConversationRows(ctx context.Context, arg ConversationRowsPara
 			&i.LastActivityAt,
 			&i.MembershipID,
 			&i.VisibleFromSeq,
+			&i.Role,
 			&i.ReadSeq,
 			&i.SentCount,
 			&i.SentAtRead,
@@ -223,7 +225,7 @@ func (q *Queries) CreateDirect(ctx context.Context, arg CreateDirectParams) erro
 }
 
 const createdConversation = `-- name: CreatedConversation :one
-SELECT id, direct_key FROM conversation WHERE creator_id=? AND client_request_id=?
+SELECT id, direct_key, creation_digest, dissolved_at FROM conversation WHERE creator_id=? AND client_request_id=?
 `
 
 type CreatedConversationParams struct {
@@ -232,14 +234,21 @@ type CreatedConversationParams struct {
 }
 
 type CreatedConversationRow struct {
-	ID        int64
-	DirectKey sql.NullString
+	ID             int64
+	DirectKey      sql.NullString
+	CreationDigest sql.NullString
+	DissolvedAt    sql.NullInt64
 }
 
 func (q *Queries) CreatedConversation(ctx context.Context, arg CreatedConversationParams) (CreatedConversationRow, error) {
 	row := q.db.QueryRowContext(ctx, createdConversation, arg.CreatorID, arg.ClientRequestID)
 	var i CreatedConversationRow
-	err := row.Scan(&i.ID, &i.DirectKey)
+	err := row.Scan(
+		&i.ID,
+		&i.DirectKey,
+		&i.CreationDigest,
+		&i.DissolvedAt,
+	)
 	return i, err
 }
 
@@ -426,15 +435,18 @@ func (q *Queries) Member(ctx context.Context, arg MemberParams) (MemberRow, erro
 }
 
 const newer = `-- name: Newer :many
-SELECT id, conversation_id, seq, sender_id, membership_id, sender_ordinal, client_message_id, request_digest, kind, body, file_id, created_at FROM message WHERE conversation_id=?1 AND seq>=?2 AND seq>?3
-ORDER BY seq LIMIT ?4
+SELECT msg.id, msg.conversation_id, msg.seq, msg.sender_id, msg.membership_id, msg.sender_ordinal, msg.client_message_id, msg.request_digest, msg.kind, msg.body, msg.file_id, msg.created_at FROM message msg WHERE msg.conversation_id=?1 AND msg.seq>=?2 AND msg.seq>?3
+AND EXISTS (SELECT 1 FROM conversation_member v WHERE v.conversation_id=?1
+    AND v.membership_id=?4 AND v.active=1)
+ORDER BY seq LIMIT ?5
 `
 
 type NewerParams struct {
-	ConversationID int64
-	StartSeq       int64
-	AfterSeq       int64
-	PageSize       int64
+	ConversationID   int64
+	StartSeq         int64
+	AfterSeq         int64
+	ViewerMembership string
+	PageSize         int64
 }
 
 func (q *Queries) Newer(ctx context.Context, arg NewerParams) ([]Message, error) {
@@ -442,6 +454,7 @@ func (q *Queries) Newer(ctx context.Context, arg NewerParams) ([]Message, error)
 		arg.ConversationID,
 		arg.StartSeq,
 		arg.AfterSeq,
+		arg.ViewerMembership,
 		arg.PageSize,
 	)
 	if err != nil {
@@ -479,15 +492,18 @@ func (q *Queries) Newer(ctx context.Context, arg NewerParams) ([]Message, error)
 }
 
 const older = `-- name: Older :many
-SELECT id, conversation_id, seq, sender_id, membership_id, sender_ordinal, client_message_id, request_digest, kind, body, file_id, created_at FROM message WHERE conversation_id=?1 AND seq>=?2 AND seq<?3
-ORDER BY seq DESC LIMIT ?4
+SELECT msg.id, msg.conversation_id, msg.seq, msg.sender_id, msg.membership_id, msg.sender_ordinal, msg.client_message_id, msg.request_digest, msg.kind, msg.body, msg.file_id, msg.created_at FROM message msg WHERE msg.conversation_id=?1 AND msg.seq>=?2 AND msg.seq<?3
+AND EXISTS (SELECT 1 FROM conversation_member v WHERE v.conversation_id=?1
+    AND v.membership_id=?4 AND v.active=1)
+ORDER BY seq DESC LIMIT ?5
 `
 
 type OlderParams struct {
-	ConversationID int64
-	StartSeq       int64
-	BeforeSeq      int64
-	PageSize       int64
+	ConversationID   int64
+	StartSeq         int64
+	BeforeSeq        int64
+	ViewerMembership string
+	PageSize         int64
 }
 
 func (q *Queries) Older(ctx context.Context, arg OlderParams) ([]Message, error) {
@@ -495,6 +511,7 @@ func (q *Queries) Older(ctx context.Context, arg OlderParams) ([]Message, error)
 		arg.ConversationID,
 		arg.StartSeq,
 		arg.BeforeSeq,
+		arg.ViewerMembership,
 		arg.PageSize,
 	)
 	if err != nil {
@@ -533,7 +550,7 @@ func (q *Queries) Older(ctx context.Context, arg OlderParams) ([]Message, error)
 
 const pending = `-- name: Pending :many
 SELECT id, resource_id, event_type, recipient_id, membership_id, created_at
-FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated')
+FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed')
 AND available_at<=? ORDER BY available_at,id LIMIT 32
 `
 
@@ -606,9 +623,9 @@ func (q *Queries) PriorMessage(ctx context.Context, arg PriorMessageParams) (Mes
 }
 
 const progress = `-- name: Progress :many
-SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read
+SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,m.role
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
-WHERE m.user_id=? AND m.active=1 AND m.conversation_id>?
+WHERE m.user_id=? AND m.active=1 AND m.conversation_id>? AND c.dissolved_at IS NULL
 ORDER BY m.conversation_id LIMIT ?
 `
 
@@ -626,6 +643,9 @@ type ProgressRow struct {
 	ReadSeq        int64
 	SentCount      int64
 	SentAtRead     int64
+	Kind           string
+	Title          sql.NullString
+	Role           string
 }
 
 func (q *Queries) Progress(ctx context.Context, arg ProgressParams) ([]ProgressRow, error) {
@@ -645,6 +665,9 @@ func (q *Queries) Progress(ctx context.Context, arg ProgressParams) ([]ProgressR
 			&i.ReadSeq,
 			&i.SentCount,
 			&i.SentAtRead,
+			&i.Kind,
+			&i.Title,
+			&i.Role,
 		); err != nil {
 			return nil, err
 		}

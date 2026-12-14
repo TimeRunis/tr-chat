@@ -49,8 +49,8 @@ func (s *Service) dispatchBatch(ctx context.Context, notify Notify) (bool, error
 	ids := make([]int64, 0, len(rows))
 	for _, e := range rows {
 		ids = append(ids, e.ID)
-		if e.EventType == "read.updated" {
-			if err := s.dispatchRead(ctx, e, notify); err != nil {
+		if e.EventType == "read.updated" || e.EventType == "conversation.changed" {
+			if err := s.dispatchPersonal(ctx, e, notify); err != nil {
 				return false, err
 			}
 			continue
@@ -72,24 +72,33 @@ func (s *Service) dispatchBatch(ctx context.Context, notify Notify) (bool, error
 	return true, err
 }
 
-// Read events can be coalesced. Resolve the latest position at delivery time.
-func (s *Service) dispatchRead(ctx context.Context, e query.PendingRow, notify Notify) error {
+// Recheck membership at delivery time. Removed users only receive a cache
+// invalidation for the membership that ended, even if they have since rejoined.
+func (s *Service) dispatchPersonal(ctx context.Context, e query.PendingRow, notify Notify) error {
 	state, err := s.db.Read.ReadState(ctx, query.ReadStateParams{ConversationID: e.ResourceID, UserID: e.RecipientID.Int64})
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if state.MembershipID != e.MembershipID.String {
-		return nil
+	active := err == nil && state.MembershipID == e.MembershipID.String
+	var data any
+	if e.EventType == "conversation.changed" {
+		data = struct {
+			ID         int64  `json:"conversationId,string"`
+			Membership string `json:"membershipId"`
+			Active     bool   `json:"active"`
+		}{e.ResourceID, e.MembershipID.String, active}
+	} else {
+		if !active {
+			return nil
+		}
+		data = receipt(e.ResourceID, state)
 	}
 	devices, err := s.db.Read.Devices(ctx, query.DevicesParams{UserID: e.RecipientID.Int64, ExpiresAt: time.Now().UnixMilli()})
 	if err != nil {
 		return err
 	}
 	for _, device := range devices {
-		notify(device, e.ID, e.EventType, time.UnixMilli(e.CreatedAt).UTC(), receipt(e.ResourceID, state))
+		notify(device, e.ID, e.EventType, time.UnixMilli(e.CreatedAt).UTC(), data)
 	}
 	return nil
 }
