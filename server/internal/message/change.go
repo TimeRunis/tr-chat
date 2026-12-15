@@ -55,7 +55,7 @@ func target(ctx context.Context, q *query.Queries, uid, cid, id int64, membershi
 		return query.Message{}, ErrForbidden
 	}
 	roles, err := q.MessageRoles(ctx, query.MessageRolesParams{Cid: cid, ActorID: uid, SenderID: m.SenderID})
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (!role.CanManage(roles.ActorRole) || roles.SenderRole != role.Member) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !role.CanRecallOthers(roles.ActorRole, roles.SenderRole) {
 		return query.Message{}, ErrForbidden
 	}
 	return m, err

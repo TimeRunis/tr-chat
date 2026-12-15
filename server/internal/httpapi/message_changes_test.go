@@ -85,6 +85,39 @@ func TestDirectMessageChanges(t *testing.T) {
 	}
 }
 
+func TestDirectMessagePermissionsIgnoreGroupRoles(t *testing.T) {
+	f := start(t, t.TempDir())
+	_, owner := f.user(t, "owner")
+	peerID, peer := f.user(t, "peer")
+	f.request(t, "POST", conversations, owner, object{
+		"kind": "group", "title": "shared", "memberIds": []string{peerID}, "clientRequestId": uuid.NewString(),
+	}, 200)
+	f.decide(t, peer, f.pending(t, peer), "accept", 200)
+
+	direct := object{"kind": "direct", "peerId": peerID, "clientRequestId": uuid.NewString()}
+	invite := f.request(t, "POST", conversations, owner, direct, 200)
+	peerMembership := f.decide(t, peer, invite, "accept", 200)["membershipId"]
+	chat := f.request(t, "POST", conversations, owner, direct, 200)
+	ownerMembership := chat["membershipId"]
+	path := conversations + "/" + chat["conversationId"].(string) + "/messages"
+	check := func(sender, other string, ownID, otherID any) {
+		t.Helper()
+		sent := f.request(t, "POST", path, sender, object{
+			"membershipId": ownID, "type": "text", "text": "original", "clientMessageId": uuid.NewString(),
+		}, 200)
+		url := path + "/" + sent["messageId"].(string)
+		f.request(t, "PATCH", url, other, object{"membershipId": otherID, "text": "forged"}, 403)
+		f.request(t, "POST", url+"/recall", other, object{"membershipId": otherID}, 403)
+		edited := f.request(t, "PATCH", url, sender, object{"membershipId": ownID, "text": "updated"}, 200)
+		recalled := f.request(t, "POST", url+"/recall", sender, object{"membershipId": ownID}, 200)
+		if edited["text"] != "updated" || recalled["type"] != "recalled" || recalled["recalledBy"] != sent["senderId"] {
+			t.Fatal(edited, recalled)
+		}
+	}
+	check(peer, owner, peerMembership, ownerMembership)
+	check(owner, peer, ownerMembership, peerMembership)
+}
+
 func TestGroupMessagePermissionsAndSync(t *testing.T) {
 	f := start(t, t.TempDir())
 	owner, ot := f.user(t, "owner")
@@ -112,7 +145,6 @@ func TestGroupMessagePermissionsAndSync(t *testing.T) {
 		return f.request(t, "POST", url+"/recall", token, object{"membershipId": membership}, status)
 	}
 	recall(a, at, aid, 403)
-	recall(b, ot, oid, 403)
 	recall(b, mt, mid, 403)
 	recall(c, guest, join["membershipId"], 404)
 	f.request(t, "PATCH", c, at, object{"membershipId": aid, "text": "forged"}, 403)
@@ -153,6 +185,14 @@ func TestGroupMessagePermissionsAndSync(t *testing.T) {
 		t.Fatal(got)
 	}
 	recall(b, at, aid, 200)
+	role("admin")
+	f.request(t, "PUT", base+"/members/"+member+"/role", ot, object{"membershipId": oid, "role": "admin"}, 200)
+	adminMessage := send(at, aid)
+	recall(adminMessage, mt, mid, 403)
+	f.request(t, "PATCH", adminMessage, ot, object{"membershipId": oid, "text": "forged"}, 403)
+	if got := recall(adminMessage, ot, oid, 200); got["type"] != "recalled" || got["recalledBy"] != owner || got["senderId"] != admin {
+		t.Fatal(got)
+	}
 	f.request(t, "GET", messages+"/changes?limit=101", ot, nil, 400)
 	f.request(t, "GET", messages+"/changes?afterChangeSeq=-1", ot, nil, 400)
 }
