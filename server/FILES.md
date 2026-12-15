@@ -225,6 +225,7 @@
 - `413 FILE_TOO_LARGE` 或 `FILE_QUOTA` 分别表示超出大小上限或用户配额。
 - `409 IDEMPOTENCY_CONFLICT` 表示编号已用于其他参数。`409 FILE_STATE_CONFLICT` 表示文件不可绑定、已过期或已使用。
 - 403 表示权限不足或成员身份失效。不可见的附件返回 404。
+- SharePoint 直连下载返回 `503 STORAGE_UNAVAILABLE` 时，用响应中的 `requestId` 查服务日志。`stage=metadata` 表示读取或校验文件信息失败，`stage=content` 表示未能从 Graph 重定向取得下载地址。结合 `upstreamStatus` 和 `reason` 排查。
 
 ### 附件清理
 

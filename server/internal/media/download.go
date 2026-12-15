@@ -70,6 +70,9 @@ func (s *Service) openContent(ctx context.Context, configID, provider, raw strin
 			result.URL, err = s.stores.DirectThumbnail(ctx, direct, ref, mediaType)
 		} else {
 			result.URL, err = direct.Link(ctx, ref, size)
+			if detail, ok := errors.AsType[*storage.LinkError](err); ok {
+				return Content{}, fmt.Errorf("%w: %w", ErrStorage, detail)
+			}
 		}
 		if err == nil && result.URL == "" {
 			return Content{}, ErrStorage

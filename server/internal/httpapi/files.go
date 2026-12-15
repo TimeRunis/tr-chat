@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/media"
+	"github.com/TimeRunis/tr-chat/server/internal/storage"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -88,6 +90,10 @@ func (a *API) fileContent(w http.ResponseWriter, r *http.Request, s auth.Session
 			selectRange = func(size int64) (int64, int64, bool) { return byteRange(value, size) }
 		}
 		content, err := a.Media.Download(ctx, s.ID, id, thumbnail, selectRange)
+		if detail, ok := errors.AsType[*storage.LinkError](err); ok {
+			slog.Warn("SharePoint 获取附件直连地址失败", "requestId", w.Header().Get("X-Request-ID"),
+				"fileId", id, "stage", detail.Stage, "upstreamStatus", detail.Status, "reason", detail.Reason)
+		}
 		if errors.Is(err, media.ErrRange) {
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", content.Size))
 			problem(w, 416, "RANGE_NOT_SATISFIABLE", "请求的文件区间无效")

@@ -1,9 +1,12 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -143,6 +146,44 @@ func TestDirectResumeAndExpiry(t *testing.T) {
 	f.request(t, "GET", path+"/content", other, nil, 404)
 	f.redirect(t, token, path+"/content", "original")
 	f.redirect(t, token, path+"/thumbnail", "thumbnail")
+}
+
+type blockedDownload struct{ *remoteStore }
+
+func (d blockedDownload) Link(context.Context, storage.Ref, int64) (string, error) {
+	return "", fmt.Errorf("private upstream details: %w", &storage.LinkError{Stage: "content", Status: 403, Reason: "unexpected_status"})
+}
+
+func TestDirectVideoLinkFailure(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	driver := blockedDownload{&remoteStore{ready: true, typ: "video/mp4"}}
+	f := withFileBackend(t, t.TempDir(), "office", "", officeConfig(), driver)
+	_, token := f.user(t, "owner")
+	base, mid := uploadGroup(t, f, token)
+	u := f.request(t, "POST", base+"/uploads", token, object{
+		"clientUploadId": uuid.NewString(), "membershipId": mid, "name": "clip.mp4", "mediaType": "video/mp4", "size": "8",
+	}, 200)
+	f.request(t, "POST", u["completeUrl"].(string), token, nil, 200)
+	id := u["fileId"].(string)
+	f.request(t, "POST", base+"/messages", token, object{
+		"membershipId": mid, "clientMessageId": uuid.NewString(), "type": "file", "fileId": id,
+	}, 200)
+	got := f.request(t, "GET", "/api/v1/files/"+id+"/content", token, nil, 503)
+	f.close()
+	if got["code"] != "STORAGE_UNAVAILABLE" || len(got) != 3 || strings.Contains(fmt.Sprint(got), "private") {
+		t.Fatal("unexpected public error")
+	}
+	for _, field := range []string{"fileId=" + id, "requestId=" + got["requestId"].(string), "stage=content", "upstreamStatus=403", "reason=unexpected_status"} {
+		if !strings.Contains(logs.String(), field) {
+			t.Fatal("missing download diagnostic", field)
+		}
+	}
+	if strings.Contains(logs.String(), "private") || strings.Contains(logs.String(), token) {
+		t.Fatal("sensitive diagnostic")
+	}
 }
 
 func TestProxyResumePrivateSessionAndDirectDownload(t *testing.T) {

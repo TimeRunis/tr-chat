@@ -123,6 +123,76 @@ func TestSharePointDirectMetadataAndRange(t *testing.T) {
 	}
 }
 
+func TestSharePointDirectLink(t *testing.T) {
+	const item = "/v1.0/drives/drive/items/stored"
+	const link = "https://office.example/download?sig=opaque%2Bvalue%3D&v=2"
+	const metadata = `{"id":"stored","size":8}`
+	ref := Ref{Item: "stored", Key: "videos/" + uuid.NewString() + ".mp4"}
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		redirect int
+		location string
+		ok       bool
+	}{
+		{"annotation", 200, `{"id":"stored","size":8,"@microsoft.graph.downloadUrl":"` + link + `"}`, 0, "", true},
+		{"redirect", 200, metadata, 302, link, true},
+		{"temporary redirect", 200, metadata, 307, link, true},
+		{"forbidden", 403, "sensitive response", 0, "", false},
+		{"wrong item", 200, `{"id":"other","size":8}`, 0, "", false},
+		{"wrong size", 200, `{"id":"stored","size":9}`, 0, "", false},
+		{"invalid metadata", 200, "bad json", 0, "", false},
+		{"unsafe annotation", 200, `{"id":"stored","size":8,"@microsoft.graph.downloadUrl":"http://office.example/private"}`, 0, "", false},
+		{"unsafe redirect", 200, metadata, 302, "http://office.example/private", false},
+		{"empty redirect", 200, metadata, 302, "", false},
+		{"blocked", 200, metadata, 403, "", false},
+		{"unexpected body", 200, metadata, 200, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var metadataCalls, contentCalls int
+			g := mockGraph(t, func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/tenant/oauth2/v2.0/token":
+					return reply(200, `{"access_token":"mock","expires_in":3600}`), nil
+				case item:
+					metadataCalls++
+					if r.URL.Query().Has("$select") {
+						// Observed on SharePoint video items, even with the URL selected.
+						return reply(200, metadata), nil
+					}
+					return reply(tc.status, tc.body), nil
+				case item + "/content":
+					contentCalls++
+					res := reply(tc.redirect, "sensitive response")
+					res.Header.Set("Location", tc.location)
+					return res, nil
+				default:
+					t.Fatal("direct download must not follow the signed URL")
+					return nil, nil
+				}
+			})
+			got, err := g.Link(t.Context(), ref, 8)
+			if (err == nil) != tc.ok || tc.ok && got != link || !tc.ok && got != "" {
+				t.Fatalf("unexpected direct link result, error = %v", err)
+			}
+			wantContentCalls := 0
+			if tc.redirect != 0 {
+				wantContentCalls = 1
+			}
+			if metadataCalls != 1 || contentCalls != wantContentCalls {
+				t.Fatalf("metadata calls = %d, content calls = %d", metadataCalls, contentCalls)
+			}
+			if err != nil {
+				detail, ok := errors.AsType[*LinkError](err)
+				if !ok || detail.Reason == "" || strings.Contains(err.Error(), "office.example") || strings.Contains(err.Error(), "sensitive") {
+					t.Fatal("invalid or unsanitized error")
+				}
+			}
+		})
+	}
+}
+
 // Simulate two lost PUT responses. The first request stores a single fragment.
 // A restarted transfer must not resend that fragment or create a second object.
 func TestSharePointResumeAcrossLostResponses(t *testing.T) {

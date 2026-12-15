@@ -139,23 +139,69 @@ func (g *graph) Inspect(ctx context.Context, key string, size int64) (Metadata, 
 	return Metadata{Ref: Ref{Key: key, Item: item.ID, ETag: item.ETag}, MediaType: strings.ToLower(item.File.MimeType), Width: item.Image.Width, Height: item.Image.Height}, nil
 }
 
+// LinkError only carries local diagnostic labels. Never include a Graph
+// response body, a signed URL or an object identifier.
+type LinkError struct {
+	Stage  string
+	Status int
+	Reason string
+}
+
+func (e *LinkError) Error() string {
+	return fmt.Sprintf("SharePoint %s: %s (status %d)", e.Stage, e.Reason, e.Status)
+}
+
 func (g *graph) Link(ctx context.Context, ref Ref, size int64) (string, error) {
 	if ref.Item == "" || !validGraphKey(ref.Key) {
 		return "", ErrMismatch
 	}
-	res, err := g.request(ctx, "GET", g.item(ref)+"?$select=id,size,@microsoft.graph.downloadUrl", true, nil, 0, 0, 0)
+	// With $select, Graph can return 200 for a video but omit its download
+	// URL even when explicitly selected. Use the default driveItem response.
+	res, err := g.request(ctx, "GET", g.item(ref), true, nil, 0, 0, 0)
 	if err != nil {
-		return "", err
+		return "", &LinkError{"metadata", 0, "request_failed"}
 	}
-	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		res.Body.Close()
+		return "", &LinkError{"metadata", res.StatusCode, "unexpected_status"}
+	}
 	var item struct {
 		driveItem
 		URL string `json:"@microsoft.graph.downloadUrl"`
 	}
-	if res.StatusCode != 200 || decodeResponse(res, &item) != nil || item.ID != ref.Item || item.Size != size || !validLink(item.URL) {
-		return "", errors.New("cannot obtain direct download URL")
+	err = decodeResponse(res, &item)
+	res.Body.Close()
+	switch {
+	case err != nil:
+		return "", &LinkError{"metadata", res.StatusCode, "invalid_json"}
+	case item.ID != ref.Item:
+		return "", &LinkError{"metadata", res.StatusCode, "item_mismatch"}
+	case item.Size != size:
+		return "", &LinkError{"metadata", res.StatusCode, "size_mismatch"}
+	case item.URL == "":
+		return g.contentLink(ctx, ref)
+	case !validLink(item.URL):
+		return "", &LinkError{"metadata", res.StatusCode, "invalid_url"}
 	}
 	return item.URL, nil
+}
+
+// Graph /content returns the same preauthenticated URL in Location. The
+// Graph client stops at the redirect so the file stays on the direct path.
+func (g *graph) contentLink(ctx context.Context, ref Ref) (string, error) {
+	res, err := g.request(ctx, "GET", g.item(ref)+"/content", true, nil, 0, 0, 0)
+	if err != nil {
+		return "", &LinkError{"content", 0, "request_failed"}
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusFound && res.StatusCode != http.StatusTemporaryRedirect {
+		return "", &LinkError{"content", res.StatusCode, "unexpected_status"}
+	}
+	link := res.Header.Get("Location")
+	if !validLink(link) {
+		return "", &LinkError{"content", res.StatusCode, "invalid_location"}
+	}
+	return link, nil
 }
 
 func (g *graph) ThumbnailLink(ctx context.Context, ref Ref, edge int) (string, error) {
