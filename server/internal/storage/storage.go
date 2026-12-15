@@ -52,8 +52,8 @@ type Driver interface {
 }
 
 type Target struct {
-	ID, Kind string
-	Driver   Driver
+	ID, Name, Kind string
+	Driver         Driver
 }
 
 type Stores struct {
@@ -109,7 +109,7 @@ func New(cfg Config, dir string) (*Stores, error) {
 		if strings.TrimSpace(id) == "" {
 			return nil, errors.New("存储配置名不能为空")
 		}
-		t := Target{Kind: b.Type}
+		t := Target{Name: id, Kind: b.Type}
 		var location string
 		switch b.Type {
 		case "local":

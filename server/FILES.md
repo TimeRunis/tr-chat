@@ -114,9 +114,35 @@
 
 保存并重启服务。直接配置 `clientSecret` 时无需设置环境变量。若部署环境已通过环境变量提供密钥，可用 `"clientSecretEnv": "TR_CHAT_SP_SECRET"` 替换 `clientSecret` 字段。两种来源只能填写一项。轮换密钥时保留原后端名称及存储位置。
 
-首次上传时获取服务端访问令牌。最多 10 MiB 使用简单上传，超过后使用上传会话，按 10 MiB 顺序分片并检查下一段起点。429 和 503 有限重试，若要求等待超过 30 秒则结束本次请求。失败时尝试取消分片会话。当前没有跨进程断点续传。下载由服务端跟随一次 HTTPS 临时跳转并转发内容，Graph 授权头仅发给 Graph。
+### 启动时检查 SharePoint
 
-首次接入请在专用测试库分别验证小文件和超过 10 MiB 的文件，确认下载与原文件一致。再切回 `disk`，保留 `office` 配置，检查旧附件仍能下载。`/healthz` 只检查服务和数据库。存储不可用时先核对环境变量、管理员同意、站点授权、文档库及文件夹 ID、容量和保留策略。
+运行 `serve` 后，先核对日志里的 `config` 路径和 `defaultStorage`。默认读取可执行文件旁的 `config.json`。如果配置另存为 `config.sharepoint.json`，请在程序目录运行 `.\tr-chat.exe serve -config .\config.sharepoint.json`。
+
+服务在后台依次检查已配置的 SharePoint 存储，优先检查默认存储。每项检查最多等待 10 秒，若 `files.timeout` 更短则使用该值。服务使用应用身份向 Entra 获取令牌，通过 Microsoft Graph 读取目标目录的元数据。未配置 `folderId` 时检查文档库根目录。检查不会创建目录、上传文件或删除数据。
+
+```text
+INFO 新上传文件和头像的默认存储 backend=office type=sharepoint
+INFO 正在检查 SharePoint 连接 backend=office default=true target=文档库根目录 timeout=10s
+INFO SharePoint 连接成功，目标目录可读，未测试写入 backend=office default=true target=文档库根目录 elapsed=420ms
+```
+
+| 日志内容 | 含义和处理 |
+| --- | --- |
+| `default=true` 且目标目录可读 | 当前上传目标是该 SharePoint 存储，认证和读取正常。上传一张小图可以进一步验证写入权限 |
+| `default=false` | 此存储用于读取历史文件。要让新上传使用它，请把 `files.default` 设为对应的 `backend` 名称并重启 |
+| 当前配置未启用 SharePoint | 检查实际加载的文件及 `files.backends` |
+| `AADSTS7000215` 或 `AADSTS7000222` | 分别表示机密无效或已过期。请填写机密值并核对有效期 |
+| `HTTP 403` | 检查 Graph 应用权限、管理员同意和目标站点的单独授权 |
+| `HTTP 400` 或 `HTTP 404` 且无法定位目录 | 核对 `driveId`、`folderId` 和访问权限。`folderId` 需要文件夹 ID |
+| 检查超时或网络请求失败 | 检查服务器到 `login.microsoftonline.com` 和 `graph.microsoft.com` 的网络与代理 |
+
+配置缺少必填字段时启动会报错。后台连接检查失败会记录告警，聊天服务继续运行，存储目标保持不变。`/healthz` 仅检查服务和数据库。启动检查日志不输出机密值、访问令牌或微软返回的原始响应。
+
+### 验证上传和下载
+
+最多 10 MiB 使用简单上传，超过后使用上传会话，按 10 MiB 顺序分片并检查下一段起点。429 和 503 有限重试，若要求等待超过 30 秒则结束本次请求。失败时尝试取消分片会话。当前没有跨进程断点续传。下载由服务端跟随一次 HTTPS 临时跳转并转发内容，Graph 授权头仅发给 Graph。
+
+首次接入请在专用测试库分别验证小文件和超过 10 MiB 的文件，确认下载与原文件一致。再切回 `disk`，保留 `office` 配置，检查旧附件仍能下载。若目录可读但上传失败，请核对站点写入权限、容量和保留策略。
 
 ## 3. 上传、发送与下载
 

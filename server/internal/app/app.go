@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"sync"
 
@@ -47,6 +48,7 @@ func New(db *store.DB, mode auth.RegistrationMode, files *storage.Stores) *App {
 	dispatcher := event.New(db, messages)
 	a.workers.Go(func() { dispatcher.Dispatch(ctx, hub.Notify) })
 	if files != nil {
+		a.workers.Go(func() { files.CheckStartup(ctx, slog.Default()) })
 		a.workers.Go(func() { attachments.CleanFiles(ctx) })
 	}
 	return a

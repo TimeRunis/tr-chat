@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -67,8 +68,14 @@ func (g *graph) folderResult(res *http.Response) (string, error) {
 		ID     string    `json:"id"`
 		Folder *struct{} `json:"folder"`
 	}
-	if (res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated) || decodeResponse(res, &item) != nil || item.ID == "" || item.Folder == nil {
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
 		return "", fmt.Errorf("SharePoint folder unavailable (HTTP %d)", res.StatusCode)
+	}
+	if decodeResponse(res, &item) != nil || item.ID == "" {
+		return "", errors.New("无法解析 Microsoft Graph 返回的目录信息")
+	}
+	if item.Folder == nil {
+		return "", errors.New("SharePoint 目标不是文件夹")
 	}
 	return g.drive + "/items/" + url.PathEscape(item.ID), nil
 }

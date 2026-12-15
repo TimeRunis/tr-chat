@@ -87,19 +87,43 @@ func (g *graph) access(ctx context.Context) (string, error) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, err := g.client.Do(req)
 	if err != nil {
-		return "", errors.New("Entra ID request failed")
+		return "", errors.New("无法连接 Microsoft Entra，请检查网络和代理")
 	}
 	defer res.Body.Close()
 	var v struct {
 		Token    string `json:"access_token"`
 		Lifetime int64  `json:"expires_in"`
+		Codes    []int  `json:"error_codes"`
 	}
-	if res.StatusCode != 200 || decodeResponse(res, &v) != nil || v.Token == "" || v.Lifetime <= 0 {
-		return "", fmt.Errorf("Entra ID token unavailable (HTTP %d)", res.StatusCode)
+	err = decodeResponse(res, &v)
+	if res.StatusCode != http.StatusOK || err != nil || v.Token == "" || v.Lifetime <= 0 {
+		return "", authError(res.StatusCode, v.Codes)
 	}
 	g.token = v.Token
 	g.refresh = time.Now().Add(time.Duration(v.Lifetime-60) * time.Second)
 	return g.token, nil
+}
+
+// Only surface known error codes. Entra's error_description can contain identifiers.
+func authError(status int, codes []int) error {
+	if status == http.StatusTooManyRequests || status >= 500 {
+		return fmt.Errorf("Microsoft Entra 暂时不可用 (HTTP %d)，请稍后重试", status)
+	}
+	if status == http.StatusOK {
+		return errors.New("Microsoft Entra 未返回有效的访问令牌")
+	}
+	hints := map[int]string{
+		7000215: "客户端机密无效，请将机密的值填入 clientSecret，勿填写机密 ID",
+		7000222: "客户端机密已过期，请更新 clientSecret",
+		700016:  "找不到应用，请核对 clientId 和 tenantId",
+		90002:   "找不到租户，请核对 tenantId",
+	}
+	if len(codes) > 0 {
+		if hint, ok := hints[codes[0]]; ok {
+			return fmt.Errorf("Microsoft Entra 认证失败 (HTTP %d, AADSTS%d)，%s", status, codes[0], hint)
+		}
+	}
+	return fmt.Errorf("Microsoft Entra 认证失败 (HTTP %d)，请核对 tenantId、clientId 和 clientSecret", status)
 }
 
 func decodeResponse(res *http.Response, v any) error {
@@ -151,7 +175,7 @@ func (g *graph) request(ctx context.Context, method, endpoint string, authorized
 		}
 		res, err := g.client.Do(req)
 		if err != nil {
-			return nil, errors.New("SharePoint network request failed")
+			return nil, errors.New("SharePoint 网络请求失败，请检查网络和代理")
 		}
 		if attempt == 0 && authorized && res.StatusCode == 401 {
 			res.Body.Close()
@@ -168,7 +192,7 @@ func (g *graph) request(ctx context.Context, method, endpoint string, authorized
 		res.Body.Close()
 		delay := retryDelay(res.Header.Get("Retry-After"), attempt)
 		if delay > 30*time.Second {
-			return nil, errors.New("SharePoint throttled")
+			return nil, fmt.Errorf("SharePoint 暂时不可用，请稍后重试 (HTTP %d)", res.StatusCode)
 		}
 		select {
 		case <-ctx.Done():

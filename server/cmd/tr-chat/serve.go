@@ -19,6 +19,7 @@ import (
 )
 
 func runServer(ctx context.Context, db *store.DB, file string, cfg config.Config) error {
+	slog.Info("已加载配置", "config", file, "data", db.DataDir(), "defaultStorage", cfg.Files.Default)
 	lock := flock.New(filepath.Join(cfg.DataDir, "server.lock"))
 	ok, err := lock.TryLock()
 	if err != nil {
@@ -36,7 +37,6 @@ func runServer(ctx context.Context, db *store.DB, file string, cfg config.Config
 	if err != nil {
 		return err
 	}
-	slog.Info("已加载配置", "config", file, "data", cfg.DataDir)
 	return serve(ctx, ln, db, auth.RegistrationMode(cfg.Registration), files)
 }
 
