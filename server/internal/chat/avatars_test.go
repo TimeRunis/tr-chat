@@ -146,7 +146,7 @@ func TestDemotedAdminCannotPublishGroupAvatar(t *testing.T) {
 		return session
 	}
 	owner, admin := login("owner"), login("admin")
-	group, err := svc.CreateGroup(ctx, owner.ID, uuid.NewString(), "test", nil, nil)
+	group, err := svc.CreateGroup(ctx, owner.ID, uuid.NewString(), "test", nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

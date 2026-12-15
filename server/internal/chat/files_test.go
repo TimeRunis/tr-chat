@@ -58,7 +58,7 @@ func TestCleanupAndMembershipChangeDuringUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	group, err := s.CreateGroup(ctx, owner, uuid.NewString(), "test", []int64{uid}, nil)
+	group, err := s.CreateGroup(ctx, owner, uuid.NewString(), "test", []int64{uid}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

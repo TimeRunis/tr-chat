@@ -14,6 +14,7 @@ var ErrInvitation = errors.New("invitation is no longer actionable")
 var ErrAlreadyMember = errors.New("already in group")
 
 type Invitation struct {
+	GroupID          int64      `json:"groupId,string,omitempty"`
 	Kind             string     `json:"kind"`
 	InviteeID        int64      `json:"inviteeId,string,omitempty"`
 	ID               int64      `json:"invitationId,string"`
@@ -52,7 +53,7 @@ func (s *Service) InviteMember(ctx context.Context, uid, cid, target int64, memb
 		id, err = invite(ctx, q, cid, uid, target)
 		return err
 	})
-	return Invitation{ID: id, Kind: "group", InviteeID: target, ConversationID: cid, State: "pending"}, err
+	return Invitation{ID: id, Kind: "group", GroupID: cid, InviteeID: target, ConversationID: cid, State: "pending"}, err
 }
 
 func cancelInvitations(ctx context.Context, q *query.Queries, cid, actor int64) error {
@@ -73,7 +74,11 @@ func (s *Service) Invitations(ctx context.Context, uid, cursor, limit int64) (Pa
 			break
 		}
 		created := time.UnixMilli(r.CreatedAt).UTC()
-		page.Items = append(page.Items, Invitation{ID: r.ID, ConversationID: r.ConversationID, Kind: r.Kind, Title: r.Title.String, State: "pending", InviterID: r.InviterID, InviterName: r.DisplayName, InviterAvatarURL: avatarURL(r.InviterID, r.AvatarID), CreatedAt: &created})
+		item := Invitation{ID: r.ID, ConversationID: r.ConversationID, Kind: r.Kind, Title: r.Title.String, State: "pending", InviterID: r.InviterID, InviterName: r.DisplayName, InviterAvatarURL: avatarURL(r.InviterID, r.AvatarID), CreatedAt: &created}
+		if r.Kind == "group" {
+			item.GroupID = r.ConversationID
+		}
+		page.Items = append(page.Items, item)
 	}
 	return page, nil
 }
@@ -99,6 +104,9 @@ func (s *Service) DecideInvitation(ctx context.Context, uid, id int64, decision 
 			return ErrInvitation
 		}
 		result = Invitation{ID: id, ConversationID: r.ConversationID, Kind: r.Kind, State: state, Membership: r.JoinedMembership.String}
+		if r.Kind == "group" {
+			result.GroupID = r.ConversationID
+		}
 		// A retry must never rejoin someone who has already left.
 		if r.State == state {
 			if state == "accepted" {
@@ -128,23 +136,18 @@ func (s *Service) DecideInvitation(ctx context.Context, uid, id int64, decision 
 				if actor.Role != Owner && actor.Role != Admin {
 					return ErrInvitation
 				}
-				// Freeze access on acceptance. Historical messages never start unread.
-				visibleFrom = 1
-				if actor.HistoryLimit.Valid {
-					visibleFrom = max(1, r.LatestSeq-actor.HistoryLimit.Int64+1)
+				visibleFrom = groupHistoryStart(r.LatestSeq, actor.HistoryLimit)
+				if err := cancelJoins(ctx, q, r.ConversationID, uid); err != nil {
+					return err
 				}
-			} else if err := join(ctx, q, r.ConversationID, r.InviterID, r.LatestSeq, visibleFrom, Member); err != nil {
+			} else if _, err := join(ctx, q, r.ConversationID, r.InviterID, r.LatestSeq, visibleFrom, Member); err != nil {
 				return err
 			}
-			if err := join(ctx, q, r.ConversationID, uid, r.LatestSeq, visibleFrom, Member); err != nil {
-				return err
-			}
-			member, err := groupMember(ctx, q, r.ConversationID, uid)
+			result.Membership, err = join(ctx, q, r.ConversationID, uid, r.LatestSeq, visibleFrom, Member)
 			if err != nil {
 				return err
 			}
-			result.Membership = member.Membership
-			membership = sql.NullString{String: result.Membership, Valid: true}
+			membership = present(result.Membership)
 		}
 		if err := q.DecideInvitation(ctx, query.DecideInvitationParams{ID: id, State: state, JoinedMembership: membership, ResolvedAt: sql.NullInt64{Int64: time.Now().UnixMilli(), Valid: true}}); err != nil {
 			return err

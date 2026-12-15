@@ -77,6 +77,12 @@ func WithFiles(db *store.DB, mode chat.RegistrationMode, files *storage.Stores) 
 		r.Get("/users", a.auth(a.lookup))
 		r.Get("/users/{uid}", a.auth(a.profile))
 		r.Post("/conversations", a.auth(a.createConversation))
+		r.Get("/groups/{id}", a.auth(a.findGroup))
+		r.Post("/groups/{id}/join", a.auth(a.joinGroup))
+		r.Get("/join-requests", a.auth(a.myJoins))
+		r.Put("/conversations/{id}/join-policy", a.auth(a.setJoinPolicy))
+		r.Get("/conversations/{id}/join-requests", a.auth(a.pendingJoins))
+		r.Put("/conversations/{id}/join-requests/{request}", a.auth(a.reviewJoin))
 		r.Patch("/conversations/{id}", a.auth(a.renameGroup))
 		r.Put("/conversations/{id}/history-policy", a.auth(a.setHistoryPolicy))
 		r.Delete("/conversations/{id}", a.auth(a.dissolveGroup))
@@ -181,7 +187,11 @@ func failure(w http.ResponseWriter, err error) {
 	case errors.Is(err, chat.ErrFile):
 		problem(w, 409, "FILE_STATE_CONFLICT", "文件不可绑定、已过期或已使用")
 	case errors.Is(err, chat.ErrAlreadyMember):
-		problem(w, 409, "ALREADY_MEMBER", "对方已在群内")
+		problem(w, 409, "ALREADY_MEMBER", "该用户已在群内")
+	case errors.Is(err, chat.ErrJoinPending):
+		problem(w, 409, "JOIN_REQUEST_PENDING", "已有待审批的入群申请")
+	case errors.Is(err, chat.ErrJoinClosed):
+		problem(w, 409, "JOIN_REQUEST_CLOSED", "入群申请已处理或已失效")
 	case errors.Is(err, chat.ErrInvitation):
 		problem(w, 409, "INVITATION_CLOSED", "会话邀请已处理或已失效")
 	case errors.Is(err, chat.ErrConflict):
@@ -351,6 +361,7 @@ func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.
 		Title         string              `json:"title"`
 		MemberIDs     []string            `json:"memberIds"`
 		HistoryPolicy *chat.HistoryPolicy `json:"historyPolicy"`
+		JoinPolicy    string              `json:"joinPolicy"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -358,7 +369,7 @@ func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.
 	var item chat.Summary
 	var err error
 	switch {
-	case in.Kind == "direct" && in.Title == "" && in.MemberIDs == nil && in.HistoryPolicy == nil:
+	case in.Kind == "direct" && in.Title == "" && in.MemberIDs == nil && in.HistoryPolicy == nil && in.JoinPolicy == "":
 		var request *chat.Invitation
 		item, request, err = a.service.Direct(r.Context(), s.ID, in.PeerID, in.ClientID)
 		if err == nil && request != nil {
@@ -370,7 +381,7 @@ func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.
 		for i, id := range in.MemberIDs {
 			ids[i] = number(id, 0)
 		}
-		item, err = a.service.CreateGroup(r.Context(), s.ID, in.ClientID, in.Title, ids, in.HistoryPolicy)
+		item, err = a.service.CreateGroup(r.Context(), s.ID, in.ClientID, in.Title, ids, in.HistoryPolicy, in.JoinPolicy)
 	default:
 		failure(w, chat.ErrInvalid)
 		return

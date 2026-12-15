@@ -22,8 +22,8 @@ func TestOpenAndRollback(t *testing.T) {
 		t.Fatal(mode, err)
 	}
 	for sql, want := range map[string]int{
-		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 8, "PRAGMA query_only": 1,
-		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 10,
+		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 9, "PRAGMA query_only": 1,
+		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 11,
 	} {
 		var n int
 		if err = db.read.QueryRow(sql).Scan(&n); err != nil || n != want {
@@ -142,7 +142,7 @@ func TestUpgradeFromV2PreservesGroupAndRevokesUntypedSession(t *testing.T) {
 		t.Fatal(session, err)
 	}
 	actor, err := current.Read.GroupActor(ctx, query.GroupActorParams{ConversationID: 1, UserID: 1})
-	if err != nil || actor.Role != "owner" || actor.MembershipID != "old-member" {
+	if err != nil || actor.Role != "owner" || actor.MembershipID != "old-member" || actor.JoinPolicy != "approval" {
 		t.Fatal(actor, err)
 	}
 	var visible, joined, read int64

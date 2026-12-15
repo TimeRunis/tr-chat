@@ -1,6 +1,6 @@
 # TR Chat Light
 
-Go 1.27 单机聊天服务。支持自主注册、本机创建账号、四类设备登录、个人头像、群头像、在线状态、昵称修改、私聊申请、邀请入群、退群、群管理、WebSocket 推送、历史分页与断线补拉。文本、图片、视频和普通文件均可在已确认的会话中发送。附件和头像可存入服务器磁盘或 SharePoint Online，详见[文件与存储指南](FILES.md)。
+Go 1.27 单机聊天服务。支持自主注册、本机创建账号、四类设备登录、个人头像、群头像、在线状态、昵称修改、私聊申请、邀请入群、按群 ID 主动加入、入群审批、退群、群管理、WebSocket 推送、历史分页与断线补拉。文本、图片、视频和普通文件均可在已确认的会话中发送。附件和头像可存入服务器磁盘或 SharePoint Online，详见[文件与存储指南](FILES.md)。
 
 ## 本地运行
 
@@ -62,11 +62,11 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 优先级从高到低为命令行、环境变量、配置文件。显式指定的文件不存在、存在未知字段或有效配置值非法时会报错。使用 UTF-8 JSON。Windows 路径可写成 `"D:/ChatData"`。使用 `go run` 时建议指定持久配置文件，如 `go run ./cmd/tr-chat serve -config ./bin/config.json`，避免使用临时构建目录。
 
-**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v8，包括运行管理命令。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v9，包括运行管理命令。升级前请停服并备份配置、数据库和已有的 `invite.key`。
 
-**v8 新增群头像**　从 v7 升级时保留登录状态、个人头像和原附件。旧文件继续按原位置读取。从 v6 或更早版本升级时，缺少设备类型的登录会话会被撤销，需重新登录一次。请先让原生客户端在登录请求中提交 `deviceType`。账号、群聊、私聊、消息和已读进度保留。
+**v9 支持按群 ID 加入**　已有群升级后默认需要审批。群 ID 沿用群会话编号，原有邀请继续有效。从 v7 或 v8 升级时保留登录状态、头像和原附件。旧文件继续按原位置读取。从 v6 或更早版本升级时，缺少设备类型的登录会话会被撤销，需重新登录一次。请先让原生客户端在登录请求中提交 `deviceType`。账号、群聊、私聊、消息和已读进度保留。
 
-**升级影响**　v5 之前的测试私聊需要重新取得同意，确认前的消息不会出现在新加入身份的历史中。v6 保留在群成员原有的可见起点和已读位置。已有群与新群都默认向此后加入的成员开放全部历史，包含升级前发出的邀请。要限制范围，请在受邀人接受前修改群设置。
+**升级影响**　v5 之前的测试私聊需要重新取得同意，确认前的消息不会出现在新加入身份的历史中。v6 保留在群成员原有的可见起点和已读位置。已有群与新群都默认向此后加入的成员开放全部历史，包含升级前发出的邀请。要限制范围，请在新成员加入前修改群设置。
 
 **局域网访问**　默认 `0.0.0.0:8080` 监听所有 IPv4 网卡。用 `ipconfig` 查看服务器在局域网内的 IPv4 地址。假设地址为 `192.168.1.177`，在另一台设备上打开 `http://192.168.1.177:8080/healthz`，确认 `data.status` 为 `ok`。Flutter 的服务器地址填写 `http://192.168.1.177:8080`，WebSocket 使用 `ws://192.168.1.177:8080/ws/v1`。
 
@@ -152,22 +152,23 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 | --- | --- | --- |
 | 发起或打开私聊 | POST `/conversations`，提交 `kind` 为 `direct`、`peerId` 和 `clientRequestId` | 已确认时返回会话摘要。首次申请返回 `state=pending`、`kind`、`invitationId`、`inviteeId` 和 `conversationId`，此时没有 `membershipId` |
 | 邀请入群 | 建群时提交 `memberIds` 或 POST `/conversations/{id}/invitations` | 除创建者外均需本人确认。已有待处理邀请时复用编号，已经在群内返回 409 / ALREADY_MEMBER |
-| 查看本人收到的申请 | GET `/invitations?limit=30` | `items` 按编号升序，含 `invitationId`、`kind`、`state`、`conversationId`、`inviterId`、`inviterName`、`createdAt`。群邀请另有 `title`。下一页传 `cursor=nextCursor`，每页最多 100 条 |
+| 查看本人收到的申请 | GET `/invitations?limit=30` | `items` 按编号升序，含 `invitationId`、`kind`、`state`、`conversationId`、`inviterId`、`inviterName`、`createdAt`。群邀请另有 `groupId` 和 `title`。下一页传 `cursor=nextCursor`，每页最多 100 条 |
 | 同意或拒绝 | PUT `/invitations/{invitationId}` | 仅受邀人可提交 `{"decision":"accept"}` 或 `{"decision":"decline"}`。同意返回 `accepted` 和本人 `membershipId`，拒绝返回 `declined` |
 
 1. 申请待确认期间，受邀人不能读取该会话的消息或附件。私聊双方均不能发消息或上传。双方同时发起私聊只产生一个待确认申请，仍由 `inviteeId` 对应的用户确认。
 2. 受邀人上线或重连后查询收件箱。`invitation.changed` 事件含 `invitationId` 和 `state`。处理结果会通知双方，客户端收到事件后刷新收件箱和会话列表。同意后双方使用各自的 `membershipId`。
-3. 已拒绝的私聊申请使用原请求编号重试仍返回 `declined`，重新申请使用新编号。相同决定可以重试，冲突的决定或已失效邀请返回 409 / INVITATION_CLOSED。群解散、邀请人退群或被撤销管理员时，相关待处理邀请取消。已退群的人再次加入需要新邀请。
+3. 已拒绝的私聊申请使用原请求编号重试仍返回 `declined`，重新申请使用新编号。相同决定可以重试，冲突的决定或已失效邀请返回 409 / INVITATION_CLOSED。群解散、邀请人退群或被撤销管理员时，相关待处理邀请取消。已退群的人可以接受新邀请，也可以按群 ID 重新申请。
 4. 客户端遇到 `pending` 应显示等待确认，不能直接按会话摘要解析。旧版 `POST /conversations/{id}/members` 直接加人入口已移除。
 
 ## 群聊与权限
 
-新建群时创建者自动成为唯一群主，其他人同意邀请后以普通成员身份加入。管理权限分两级。群主与管理员都能修改群名、设置或删除群头像、邀请成员和移除普通成员。**仅群主可以解散群、任免管理员和设置新成员的历史范围。**
+新建群时创建者自动成为唯一群主，其他人通过邀请或主动加入后成为普通成员。管理权限分两级。群主与管理员都能修改群名、设置或删除群头像、调整加入方式、审批申请、邀请成员和移除普通成员。**仅群主可以解散群、任免管理员和设置新成员的历史范围。**
 
 | 操作 | 群主 owner | 管理员 admin | 普通成员 member |
 | --- | --- | --- | --- |
 | 收发消息、查看可见历史、群文件、群头像和成员列表 | 可 | 可 | 可 |
 | 修改群名、设置或删除群头像、邀请成员、移除普通成员 | 可 | 可 | 否 |
+| 设置加入方式、查看待审列表、通过或拒绝入群申请 | 可 | 可 | 否 |
 | 任命或撤销管理员、解散群、设置新成员历史范围 | 可 | 否 | 否 |
 | 自行退群 | 需解散群 | 可 | 可 |
 
@@ -177,7 +178,7 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 | 操作 | 方法与路径 | 参数 |
 | --- | --- | --- |
-| 建群 | POST 前缀本身 | kind 取 group，clientRequestId 为 UUID，title 为 1 至 100 个字符，memberIds 为字符串 ID 数组。可选 historyPolicy，默认为全部历史 |
+| 建群 | POST 前缀本身 | kind 取 group，clientRequestId 为 UUID，title 为 1 至 100 个字符，memberIds 为字符串 ID 数组。可选 historyPolicy 和 joinPolicy，默认全部历史、入群需审批 |
 | 设置新成员历史范围 | PUT `/{id}/history-policy` | membershipId、historyPolicy。返回更新后的群摘要 |
 | 查看群文件 | GET `/{id}/files` | 可按 category 分类，支持 cursor 和 limit。[请求和响应示例](FILES.md#群文件列表) |
 | 查看成员 | GET `/{id}/members` | 返回 items，包含 userId、displayName、role、membershipId |
@@ -196,6 +197,51 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 群消息沿用单聊的消息、已读和历史接口。成员或群信息发生变化时，WebSocket 推送 conversation.changed，包含 conversationId、membershipId、active。active 为 true 时刷新摘要和成员列表，为 false 时清除对应加入身份的会话缓存。旧通知不得删除重新入群后产生的新身份。退群再加入会生成新 membershipId，已读位置从新加入时开始。
 
 角色权限不足返回 403 / GROUP_FORBIDDEN，过期或不属于本人的加入身份返回 403 / MEMBERSHIP_INVALID。
+
+### 按群 ID 加入与审批
+
+群信息、群会话摘要、同步进度和群邀请中的 `groupId` 是十进制字符串，与该群的 `conversationId` 相同。客户端可在群资料页展示并提供复制。私聊没有 `groupId`。以下接口都需要登录，路径相对 `/api/v1`。
+
+| 操作 | 方法和路径 | 参数与结果 |
+| --- | --- | --- |
+| 按 ID 查群 | GET `/groups/{groupId}` | 精确匹配。返回 `groupId`、`title`、`joinPolicy`、`joined`，本人有待审申请时另含 `pendingRequestId`。私聊、已解散或不存在的群返回 404 |
+| 主动加入 | POST `/groups/{groupId}/join` | 必填 `clientRequestId`（新 UUID），可选 `message` 作为申请留言。返回本次申请，直接加入时包含 `membershipId` |
+| 查看我的申请 | GET `/join-requests` | 个人记录按申请编号倒序，含群名、状态和可选审批备注。仅当前仍有效的加入身份返回 `membershipId` |
+| 设置加入方式 | PUT `/conversations/{groupId}/join-policy` | 群主或管理员提交自己的 `membershipId` 和 `joinPolicy`，返回更新后的群摘要 |
+| 查看本群待审申请 | GET `/conversations/{groupId}/join-requests` | 仅群主和管理员可读。按申请编号升序，含申请人 ID、昵称、可选头像及留言 |
+| 处理申请 | PUT `/conversations/{groupId}/join-requests/{joinRequestId}` | 群主或管理员提交自己的 `membershipId`、`decision` 和可选 `remark`。`approve` 通过，`reject` 拒绝 |
+
+建群时也可以传 `joinPolicy`。省略时与升级前已有的群一样，默认采用 `approval`。该设置只控制用户主动加入。群主或管理员发出的邀请仍需受邀人亲自接受。
+
+| joinPolicy | 主动加入的结果 |
+| --- | --- |
+| `approval` | 返回 `pending`。群主或任一管理员审批即可。通过后为 `approved`，拒绝后为 `rejected` |
+| `open` | 立即成为普通成员，返回 `approved` 和新 `membershipId`。开放前请确认[新成员的历史范围](#新成员的历史范围)，默认可见全部历史 |
+
+例如，用户提交 `POST /api/v1/groups/7/join` 的请求体如下。
+
+```json
+{
+  "clientRequestId": "37deaa56-645c-4024-bf6c-b69ed881bb6f",
+  "message": "我是周末读书会的小林"
+}
+```
+
+假设收到的 `joinRequestId` 是 `"42"`，管理员可向 `PUT /api/v1/conversations/7/join-requests/42` 提交以下内容。拒绝时将 `decision` 改为 `reject`，也可以附上原因。
+
+```json
+{
+  "membershipId": "461ca5a9-017a-46ac-b6d4-4139a9a7f02d",
+  "decision": "approve",
+  "remark": "欢迎加入，活动时间见群消息"
+}
+```
+
+- 留言与备注去除首尾空白后最多 256 个字符，不能含控制字符。申请人能在自己的申请记录中查看备注。待审期间没有群消息、成员列表、群头像或文件访问权。
+- 申请列表使用 `items`、`hasMore` 和 `nextCursor`，下一页传 `cursor`，`limit` 默认 30，最多 100。WebSocket 的 `join_request.changed` 仅含 `groupId`、`joinRequestId`、`state`。待审时通知管理人员，处理后也通知申请人。收到事件或重连后刷新对应列表，成功入群还会收到 `conversation.changed`。
+- 同一用户同一群只能有一条待审申请。超时重试沿用原编号和留言。换编号重复提交返回 409 / JOIN_REQUEST_PENDING，已入群返回 409 / ALREADY_MEMBER。被拒绝、取消或退群后，如需再次申请请使用新编号。旧请求不会重新激活成员。
+- 同一审批人可以重试相同决定和备注。其他人抢先审批、重复修改决定或处理已取消的申请时，返回 409 / JOIN_REQUEST_CLOSED。普通成员没有审批权限。
+- 切换到 `open` 时，待审申请转为 `cancelled`，申请人可重新点击直接加入。群解散或本人已接受该群邀请时也会取消待审申请。主动加入成功或管理员作出审批决定后，该用户在此群的旧待处理邀请失效。
 
 ### 新成员的历史范围
 
@@ -216,7 +262,7 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 仅 `last` 需要 `count`，取值为 1 至 2147483647 的 JSON 整数。非法设置返回 400。重复建群沿用原 `clientRequestId` 和原始设置，省略设置等同于 `all`。更改原始参数重试会返回 409。私聊不支持历史设置。
 
-- 接受邀请时确定本次加入的可见起点。群主修改设置只影响此后接受邀请的成员，包含退群后重入的成员。已加入成员的范围不会随策略或新消息滚动。
+- 直接加入、审批通过或接受邀请时确定本次加入的可见起点。群主修改设置只影响此后加入的成员，包含退群后重入的成员。已加入成员的范围不会随策略或新消息滚动。
 - `GET /api/v1/conversations?ids={id}` 和 `GET /api/v1/sync/conversations` 中，`historyPolicy` 表示群当前设置，`visibleFromSeq` 表示本人可读的最早消息序号。收到 `conversation.changed` 后可刷新摘要。
 - 首屏用 `GET /api/v1/conversations/{id}/messages`。向前翻页传 `beforeSeq`，向后补拉传 `afterSeq`，两者互斥且排除边界。历史按序号升序返回。群文件列表、下载和缩略图共用消息可见范围。
 - 例子中三种设置下的初始 `readSeq` 均为 `"250"`，`unreadCount` 均为 `"0"`。入群前的消息不触发新消息推送。

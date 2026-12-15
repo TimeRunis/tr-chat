@@ -15,7 +15,7 @@ SELECT display_name FROM chat_user WHERE id=? AND status='active';
 SELECT membership_id, visible_from_seq FROM conversation_member WHERE conversation_id=? AND user_id=? AND active=1;
 
 -- name: ConversationRows :many
-SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,c.history_limit,m.membership_id,m.visible_from_seq,m.role,
+SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,c.history_limit,c.join_policy,m.membership_id,m.visible_from_seq,m.role,
        m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
        u.id AS peer_id,a.id AS avatar_id,g.id AS group_avatar_id,
        msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at, msg.file_id
@@ -31,7 +31,7 @@ AND (c.last_activity_at,c.id)<(sqlc.arg(cursor_time),sqlc.arg(cursor_id))
 ORDER BY c.last_activity_at DESC,c.id DESC LIMIT sqlc.arg(page_size);
 
 -- name: Progress :many
-SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,c.history_limit,m.role,g.id AS group_avatar_id
+SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,c.history_limit,c.join_policy,m.role,g.id AS group_avatar_id
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
 LEFT JOIN avatar g ON g.conversation_id=c.id AND g.state='current'
 WHERE m.user_id=? AND m.active=1 AND m.conversation_id>? AND c.dissolved_at IS NULL
@@ -87,7 +87,7 @@ VALUES ('read.updated',?,?,?,?,?);
 -- name: Pending :many
 SELECT id, resource_id, event_type, recipient_id, membership_id, created_at,
     CAST(coalesce((SELECT i.state FROM conversation_invitation i WHERE i.id=outbox_event.resource_id AND event_type='invitation.changed'),'') AS TEXT) AS invitation_state
-FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed','profile.changed','invitation.changed')
+FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed','profile.changed','invitation.changed','join_request.changed')
 AND available_at<=? ORDER BY available_at,id LIMIT 32;
 
 -- name: ByID :one

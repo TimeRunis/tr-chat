@@ -41,6 +41,20 @@ type Avatar struct {
 	ConversationID  sql.NullInt64
 }
 
+type GroupJoinRequest struct {
+	ID               int64
+	ConversationID   int64
+	ApplicantID      int64
+	ClientRequestID  string
+	Message          string
+	State            string
+	ReviewerID       sql.NullInt64
+	Remark           string
+	JoinedMembership sql.NullString
+	CreatedAt        int64
+	ResolvedAt       sql.NullInt64
+}
+
 type Message struct {
 	ID              int64
 	ConversationID  int64

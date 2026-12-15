@@ -182,6 +182,8 @@ func (s *Service) History(ctx context.Context, uid, cid, before, after, limit in
 }
 
 type Progress struct {
+	GroupID       int64          `json:"groupId,string,omitempty"`
+	JoinPolicy    string         `json:"joinPolicy,omitempty"`
 	AvatarURL     string         `json:"avatarUrl,omitempty"`
 	HistoryPolicy *HistoryPolicy `json:"historyPolicy,omitempty"`
 	ID            int64          `json:"conversationId,string"`
@@ -221,6 +223,7 @@ func (s *Service) Sync(ctx context.Context, uid, cursor, limit int64) (Page[Prog
 		}
 		p := progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead)
 		if r.Kind == "group" {
+			p.GroupID, p.JoinPolicy = r.ID, r.JoinPolicy
 			p.Role = r.Role
 			p.HistoryPolicy = historyPolicy(r.HistoryLimit)
 			p.AvatarURL = groupAvatarURL(r.ID, r.GroupAvatarID)
@@ -255,6 +258,7 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 		item := Summary{Progress: progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead), Kind: r.Kind, ActiveAt: time.UnixMilli(r.LastActivityAt).UTC()}
 		item.Title = r.DisplayName
 		if r.Kind == "group" {
+			item.GroupID, item.JoinPolicy = r.ID, r.JoinPolicy
 			item.Role = r.Role
 			item.HistoryPolicy = historyPolicy(r.HistoryLimit)
 			item.AvatarURL = groupAvatarURL(r.ID, r.GroupAvatarID)

@@ -92,7 +92,7 @@ func (q *Queries) ByID(ctx context.Context, id int64) (Message, error) {
 }
 
 const conversationRows = `-- name: ConversationRows :many
-SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,c.history_limit,m.membership_id,m.visible_from_seq,m.role,
+SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,c.history_limit,c.join_policy,m.membership_id,m.visible_from_seq,m.role,
        m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
        u.id AS peer_id,a.id AS avatar_id,g.id AS group_avatar_id,
        msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at, msg.file_id
@@ -122,6 +122,7 @@ type ConversationRowsRow struct {
 	LatestSeq       int64
 	LastActivityAt  int64
 	HistoryLimit    sql.NullInt64
+	JoinPolicy      string
 	MembershipID    string
 	VisibleFromSeq  int64
 	Role            string
@@ -161,6 +162,7 @@ func (q *Queries) ConversationRows(ctx context.Context, arg ConversationRowsPara
 			&i.LatestSeq,
 			&i.LastActivityAt,
 			&i.HistoryLimit,
+			&i.JoinPolicy,
 			&i.MembershipID,
 			&i.VisibleFromSeq,
 			&i.Role,
@@ -546,7 +548,7 @@ func (q *Queries) Older(ctx context.Context, arg OlderParams) ([]Message, error)
 const pending = `-- name: Pending :many
 SELECT id, resource_id, event_type, recipient_id, membership_id, created_at,
     CAST(coalesce((SELECT i.state FROM conversation_invitation i WHERE i.id=outbox_event.resource_id AND event_type='invitation.changed'),'') AS TEXT) AS invitation_state
-FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed','profile.changed','invitation.changed')
+FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','read.updated','conversation.changed','profile.changed','invitation.changed','join_request.changed')
 AND available_at<=? ORDER BY available_at,id LIMIT 32
 `
 
@@ -621,7 +623,7 @@ func (q *Queries) PriorMessage(ctx context.Context, arg PriorMessageParams) (Mes
 }
 
 const progress = `-- name: Progress :many
-SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,c.history_limit,m.role,g.id AS group_avatar_id
+SELECT c.id,c.latest_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,c.kind,c.title,c.history_limit,c.join_policy,m.role,g.id AS group_avatar_id
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
 LEFT JOIN avatar g ON g.conversation_id=c.id AND g.state='current'
 WHERE m.user_id=? AND m.active=1 AND m.conversation_id>? AND c.dissolved_at IS NULL
@@ -645,6 +647,7 @@ type ProgressRow struct {
 	Kind           string
 	Title          sql.NullString
 	HistoryLimit   sql.NullInt64
+	JoinPolicy     string
 	Role           string
 	GroupAvatarID  sql.NullInt64
 }
@@ -669,6 +672,7 @@ func (q *Queries) Progress(ctx context.Context, arg ProgressParams) ([]ProgressR
 			&i.Kind,
 			&i.Title,
 			&i.HistoryLimit,
+			&i.JoinPolicy,
 			&i.Role,
 			&i.GroupAvatarID,
 		); err != nil {

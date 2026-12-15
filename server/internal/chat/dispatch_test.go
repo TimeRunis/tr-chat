@@ -31,7 +31,7 @@ func TestPendingGroupMessagesSkipHistoricalDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	group, err := s.CreateGroup(ctx, owner, uuid.NewString(), "test", []int64{guest}, nil)
+	group, err := s.CreateGroup(ctx, owner, uuid.NewString(), "test", []int64{guest}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

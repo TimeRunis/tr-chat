@@ -71,20 +71,27 @@ func historyPolicy(limit sql.NullInt64) *HistoryPolicy {
 	return &HistoryPolicy{Mode: "last", Count: &count}
 }
 
-func join(ctx context.Context, q *query.Queries, cid, uid, latest, visibleFrom int64, role string) error {
-	return q.JoinGroup(ctx, query.JoinGroupParams{
+func join(ctx context.Context, q *query.Queries, cid, uid, latest, visibleFrom int64, role string) (string, error) {
+	membership, err := q.JoinGroup(ctx, query.JoinGroupParams{
 		ConversationID: cid, UserID: uid, MembershipID: uuid.NewString(), Role: role,
 		VisibleFromSeq: visibleFrom, LatestSeq: latest, CreatedAt: time.Now().UnixMilli(),
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrAlreadyMember
+	}
+	return membership, err
 }
 
 func changed(ctx context.Context, q *query.Queries, cid int64) error {
 	return q.EnqueueGroupChanges(ctx, query.EnqueueGroupChangesParams{Cid: cid, EventTime: time.Now().UnixMilli()})
 }
 
-func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name string, memberIDs []int64, policy *HistoryPolicy) (Summary, error) {
+func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name string, memberIDs []int64, policy *HistoryPolicy, joinPolicy string) (Summary, error) {
 	title, err := groupTitle(name)
-	if err != nil || !validUUID(requestID) {
+	if joinPolicy == "" {
+		joinPolicy = JoinApproval
+	}
+	if err != nil || !validUUID(requestID) || !validJoinPolicy(joinPolicy) {
 		return Summary{}, ErrInvalid
 	}
 	ids := append(slices.Clone(memberIDs), uid)
@@ -104,11 +111,17 @@ func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name st
 			policy = nil
 		}
 	}
+	// Keep the original fingerprint for groups created before join policies.
+	var nonDefault string
+	if joinPolicy != JoinApproval {
+		nonDefault = joinPolicy
+	}
 	canonical, err := json.Marshal(struct {
-		Title   string
-		Members []int64
-		History *HistoryPolicy `json:",omitempty"`
-	}{title.String, ids, policy})
+		Title      string
+		Members    []int64
+		History    *HistoryPolicy `json:",omitempty"`
+		JoinPolicy string         `json:",omitempty"`
+	}{title.String, ids, policy, nonDefault})
 	if err != nil {
 		return Summary{}, err
 	}
@@ -136,13 +149,13 @@ func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name st
 		}
 		now := time.Now().UnixMilli()
 		cid, err = q.CreateGroup(ctx, query.CreateGroupParams{
-			Title: title, CreatorID: uid, ClientRequestID: requestID, HistoryLimit: limit,
+			Title: title, CreatorID: uid, ClientRequestID: requestID, HistoryLimit: limit, JoinPolicy: joinPolicy,
 			CreationDigest: sql.NullString{String: fingerprint, Valid: true}, CreatedAt: now, LastActivityAt: now,
 		})
 		if err != nil {
 			return err
 		}
-		if err := join(ctx, q, cid, uid, 0, 1, Owner); err != nil {
+		if _, err := join(ctx, q, cid, uid, 0, 1, Owner); err != nil {
 			return err
 		}
 		for _, id := range ids {
@@ -191,6 +204,8 @@ type groupAction int
 const (
 	renameGroup groupAction = iota
 	setGroupAvatar
+	setJoinPolicy
+	reviewJoin
 	inviteMember
 	removeMember
 	leaveGroup
@@ -214,7 +229,7 @@ func authorizedActor(ctx context.Context, q *query.Queries, uid, cid int64, memb
 	switch action {
 	case setRole, setHistoryPolicy, dissolveGroup:
 		allowed = actor.Role == Owner
-	case renameGroup, setGroupAvatar, inviteMember, removeMember:
+	case renameGroup, setGroupAvatar, setJoinPolicy, reviewJoin, inviteMember, removeMember:
 		allowed = actor.Role == Owner || actor.Role == Admin
 	case leaveGroup:
 		allowed = actor.Role != Owner
@@ -359,6 +374,9 @@ func (s *Service) Dissolve(ctx context.Context, uid, cid int64, membership strin
 		if _, err := q.RetireGroupAvatar(ctx, sql.NullInt64{Int64: cid, Valid: true}); err != nil {
 			return err
 		}
-		return q.DeactivateGroup(ctx, cid)
+		if err := q.DeactivateGroup(ctx, cid); err != nil {
+			return err
+		}
+		return cancelJoins(ctx, q, cid, 0)
 	})
 }

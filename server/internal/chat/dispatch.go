@@ -50,25 +50,7 @@ func (s *Service) dispatchBatch(ctx context.Context, notify Notify) (bool, error
 	ids := make([]int64, 0, len(rows))
 	for _, e := range rows {
 		ids = append(ids, e.ID)
-		if e.EventType == "invitation.changed" || e.EventType == "profile.changed" {
-			devices, err := s.db.Read.Devices(ctx, query.DevicesParams{UserID: e.RecipientID.Int64, ExpiresAt: time.Now().UnixMilli()})
-			if err != nil {
-				return false, err
-			}
-			key := "invitationId"
-			if e.EventType == "profile.changed" {
-				key = "userId"
-			}
-			data := map[string]string{key: strconv.FormatInt(e.ResourceID, 10)}
-			if e.EventType == "invitation.changed" {
-				data["state"] = e.InvitationState
-			}
-			for _, device := range devices {
-				notify(device, e.ID, e.EventType, time.UnixMilli(e.CreatedAt).UTC(), data)
-			}
-			continue
-		}
-		if e.EventType == "read.updated" || e.EventType == "conversation.changed" {
+		if e.EventType != "message.created" {
 			if err := s.dispatchPersonal(ctx, e, notify); err != nil {
 				return false, err
 			}
@@ -94,26 +76,45 @@ func (s *Service) dispatchBatch(ctx context.Context, notify Notify) (bool, error
 	return true, err
 }
 
-// Recheck membership at delivery time. Removed users only receive a cache
-// invalidation for the membership that ended, even if they have since rejoined.
+// Recheck management rights and membership at delivery time. Group notices
+// never carry the request message or the private review remark.
 func (s *Service) dispatchPersonal(ctx context.Context, e query.PendingRow, notify Notify) error {
-	state, err := s.db.Read.ReadState(ctx, query.ReadStateParams{ConversationID: e.ResourceID, UserID: e.RecipientID.Int64})
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	active := err == nil && state.MembershipID == e.MembershipID.String
 	var data any
-	if e.EventType == "conversation.changed" {
-		data = struct {
-			ID         int64  `json:"conversationId,string"`
-			Membership string `json:"membershipId"`
-			Active     bool   `json:"active"`
-		}{e.ResourceID, e.MembershipID.String, active}
-	} else {
-		if !active {
+	id := strconv.FormatInt(e.ResourceID, 10)
+	switch e.EventType {
+	case "invitation.changed":
+		data = map[string]string{"invitationId": id, "state": e.InvitationState}
+	case "profile.changed":
+		data = map[string]string{"userId": id}
+	case "join_request.changed":
+		notice, err := s.db.Read.JoinNotice(ctx, query.JoinNoticeParams{ID: e.ResourceID, Uid: e.RecipientID.Int64, Membership: e.MembershipID.String})
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
-		data = receipt(e.ResourceID, state)
+		if err != nil {
+			return err
+		}
+		data = map[string]string{"joinRequestId": id, "groupId": strconv.FormatInt(notice.ConversationID, 10), "state": notice.State}
+	case "read.updated", "conversation.changed":
+		state, err := s.db.Read.ReadState(ctx, query.ReadStateParams{ConversationID: e.ResourceID, UserID: e.RecipientID.Int64})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		active := err == nil && state.MembershipID == e.MembershipID.String
+		if e.EventType == "conversation.changed" {
+			data = struct {
+				ID         int64  `json:"conversationId,string"`
+				Membership string `json:"membershipId"`
+				Active     bool   `json:"active"`
+			}{e.ResourceID, e.MembershipID.String, active}
+		} else {
+			if !active {
+				return nil
+			}
+			data = receipt(e.ResourceID, state)
+		}
+	default:
+		return nil
 	}
 	devices, err := s.db.Read.Devices(ctx, query.DevicesParams{UserID: e.RecipientID.Int64, ExpiresAt: time.Now().UnixMilli()})
 	if err != nil {
