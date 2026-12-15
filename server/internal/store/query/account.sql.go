@@ -10,6 +10,23 @@ import (
 	"database/sql"
 )
 
+const activeDevice = `-- name: ActiveDevice :one
+SELECT id FROM device_session WHERE id=? AND user_id=? AND revoked_at IS NULL AND expires_at>?
+`
+
+type ActiveDeviceParams struct {
+	ID        int64
+	UserID    int64
+	ExpiresAt int64
+}
+
+func (q *Queries) ActiveDevice(ctx context.Context, arg ActiveDeviceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, activeDevice, arg.ID, arg.UserID, arg.ExpiresAt)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createUser = `-- name: CreateUser :one
 INSERT INTO chat_user (account_key,display_name,password_hash,created_at)
 VALUES (?, ?, ?, ?) ON CONFLICT(account_key) DO NOTHING RETURNING id
@@ -35,25 +52,34 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (int64, 
 }
 
 const credentials = `-- name: Credentials :one
-SELECT id,display_name,password_hash FROM chat_user WHERE account_key=? AND status='active'
+SELECT u.id,u.display_name,u.password_hash,a.id AS avatar_id
+FROM chat_user u LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+WHERE u.account_key=? AND u.status='active'
 `
 
 type CredentialsRow struct {
 	ID           int64
 	DisplayName  string
 	PasswordHash string
+	AvatarID     sql.NullInt64
 }
 
 func (q *Queries) Credentials(ctx context.Context, accountKey string) (CredentialsRow, error) {
 	row := q.db.QueryRowContext(ctx, credentials, accountKey)
 	var i CredentialsRow
-	err := row.Scan(&i.ID, &i.DisplayName, &i.PasswordHash)
+	err := row.Scan(
+		&i.ID,
+		&i.DisplayName,
+		&i.PasswordHash,
+		&i.AvatarID,
+	)
 	return i, err
 }
 
 const currentSession = `-- name: CurrentSession :one
-SELECT s.id,s.user_id,u.display_name,s.expires_at
+SELECT s.id,s.user_id,u.display_name,s.expires_at,s.device_type,s.client_version,a.id AS avatar_id
 FROM device_session s JOIN chat_user u ON u.id=s.user_id
+LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
 WHERE s.token_digest=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.status='active'
 `
 
@@ -63,10 +89,13 @@ type CurrentSessionParams struct {
 }
 
 type CurrentSessionRow struct {
-	ID          int64
-	UserID      int64
-	DisplayName string
-	ExpiresAt   int64
+	ID            int64
+	UserID        int64
+	DisplayName   string
+	ExpiresAt     int64
+	DeviceType    sql.NullString
+	ClientVersion string
+	AvatarID      sql.NullInt64
 }
 
 func (q *Queries) CurrentSession(ctx context.Context, arg CurrentSessionParams) (CurrentSessionRow, error) {
@@ -77,21 +106,26 @@ func (q *Queries) CurrentSession(ctx context.Context, arg CurrentSessionParams) 
 		&i.UserID,
 		&i.DisplayName,
 		&i.ExpiresAt,
+		&i.DeviceType,
+		&i.ClientVersion,
+		&i.AvatarID,
 	)
 	return i, err
 }
 
 const newSession = `-- name: NewSession :one
-INSERT INTO device_session (user_id,token_digest,device_name,expires_at,created_at)
-VALUES (?,?,?,?,?) RETURNING id
+INSERT INTO device_session (user_id,token_digest,device_name,device_type,client_version,expires_at,created_at)
+VALUES (?,?,?,?,?,?,?) RETURNING id
 `
 
 type NewSessionParams struct {
-	UserID      int64
-	TokenDigest string
-	DeviceName  string
-	ExpiresAt   int64
-	CreatedAt   int64
+	UserID        int64
+	TokenDigest   string
+	DeviceName    string
+	DeviceType    sql.NullString
+	ClientVersion string
+	ExpiresAt     int64
+	CreatedAt     int64
 }
 
 func (q *Queries) NewSession(ctx context.Context, arg NewSessionParams) (int64, error) {
@@ -99,6 +133,8 @@ func (q *Queries) NewSession(ctx context.Context, arg NewSessionParams) (int64, 
 		arg.UserID,
 		arg.TokenDigest,
 		arg.DeviceName,
+		arg.DeviceType,
+		arg.ClientVersion,
 		arg.ExpiresAt,
 		arg.CreatedAt,
 	)
@@ -139,6 +175,70 @@ func (q *Queries) NotifyRosterChange(ctx context.Context, arg NotifyRosterChange
 	return err
 }
 
+const presencePeers = `-- name: PresencePeers :many
+SELECT DISTINCT peer.user_id FROM conversation_member self JOIN conversation_member peer ON peer.conversation_id=self.conversation_id
+WHERE self.user_id=? AND self.active=1 AND peer.active=1 AND peer.user_id!=self.user_id
+`
+
+func (q *Queries) PresencePeers(ctx context.Context, userID int64) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, presencePeers, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var user_id int64
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const profile = `-- name: Profile :one
+SELECT u.id,u.display_name,a.id AS avatar_id
+FROM chat_user u LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+WHERE u.id=? AND u.status='active'
+`
+
+type ProfileRow struct {
+	ID          int64
+	DisplayName string
+	AvatarID    sql.NullInt64
+}
+
+func (q *Queries) Profile(ctx context.Context, id int64) (ProfileRow, error) {
+	row := q.db.QueryRowContext(ctx, profile, id)
+	var i ProfileRow
+	err := row.Scan(&i.ID, &i.DisplayName, &i.AvatarID)
+	return i, err
+}
+
+const replaceDevice = `-- name: ReplaceDevice :one
+UPDATE device_session SET revoked_at=? WHERE user_id=? AND device_type=? AND revoked_at IS NULL RETURNING id
+`
+
+type ReplaceDeviceParams struct {
+	RevokedAt  sql.NullInt64
+	UserID     int64
+	DeviceType sql.NullString
+}
+
+func (q *Queries) ReplaceDevice(ctx context.Context, arg ReplaceDeviceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, replaceDevice, arg.RevokedAt, arg.UserID, arg.DeviceType)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const revoke = `-- name: Revoke :exec
 UPDATE device_session SET revoked_at=? WHERE id=? AND revoked_at IS NULL
 `
@@ -167,18 +267,38 @@ func (q *Queries) SetDisplayName(ctx context.Context, arg SetDisplayNameParams) 
 	return err
 }
 
+const sharedConversation = `-- name: SharedConversation :one
+SELECT 1 FROM conversation_member self JOIN conversation_member peer ON peer.conversation_id=self.conversation_id
+WHERE self.user_id=?1 AND self.active=1 AND peer.user_id=?2 AND peer.active=1 LIMIT 1
+`
+
+type SharedConversationParams struct {
+	ViewerID int64
+	PeerID   int64
+}
+
+func (q *Queries) SharedConversation(ctx context.Context, arg SharedConversationParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, sharedConversation, arg.ViewerID, arg.PeerID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const userByAccount = `-- name: UserByAccount :one
-SELECT id,display_name FROM chat_user WHERE account_key=? AND status='active'
+SELECT u.id,u.display_name,a.id AS avatar_id
+FROM chat_user u LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+WHERE u.account_key=? AND u.status='active'
 `
 
 type UserByAccountRow struct {
 	ID          int64
 	DisplayName string
+	AvatarID    sql.NullInt64
 }
 
 func (q *Queries) UserByAccount(ctx context.Context, accountKey string) (UserByAccountRow, error) {
 	row := q.db.QueryRowContext(ctx, userByAccount, accountKey)
 	var i UserByAccountRow
-	err := row.Scan(&i.ID, &i.DisplayName)
+	err := row.Scan(&i.ID, &i.DisplayName, &i.AvatarID)
 	return i, err
 }

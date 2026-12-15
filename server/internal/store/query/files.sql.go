@@ -413,12 +413,14 @@ func (q *Queries) StartUpload(ctx context.Context, arg StartUploadParams) (Attac
 }
 
 const storageUsage = `-- name: StorageUsage :one
-SELECT cast(coalesce(sum(byte_size),0) AS INTEGER) FROM attachment
-WHERE uploader_id=? AND state!='deleted'
+SELECT CAST(
+    coalesce((SELECT sum(a.byte_size) FROM attachment a WHERE a.uploader_id=?1 AND a.state!='deleted'),0)
+  + coalesce((SELECT sum(v.byte_size) FROM user_avatar v WHERE v.user_id=?1),0)
+  AS INTEGER)
 `
 
-func (q *Queries) StorageUsage(ctx context.Context, uploaderID int64) (int64, error) {
-	row := q.db.QueryRowContext(ctx, storageUsage, uploaderID)
+func (q *Queries) StorageUsage(ctx context.Context, uid int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, storageUsage, uid)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

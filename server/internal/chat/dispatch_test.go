@@ -27,7 +27,7 @@ func TestPendingGroupMessagesSkipHistoricalDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := s.Login(ctx, "guest", password, "phone")
+	login, err := s.Login(ctx, "guest", password, Device{Name: "phone", Type: "mobile"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestPendingAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := s.Login(ctx, "recipient", password, "mobile")
+	login, err := s.Login(ctx, "recipient", password, Device{Name: "phone", Type: "mobile"})
 	if err != nil {
 		t.Fatal(err)
 	}

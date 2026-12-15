@@ -1,6 +1,6 @@
 # TR Chat Light
 
-Go 1.27 单机聊天服务。当前支持自主注册、本机创建账号、设备登录、昵称修改、私聊申请、邀请入群、退群、群管理、WebSocket 推送、历史分页与断线补拉。文本、图片、视频和普通文件均可在已确认的会话中发送。附件可存入服务器磁盘或 SharePoint Online，详见[文件与存储指南](FILES.md)。
+Go 1.27 单机聊天服务。支持自主注册、本机创建账号、四类设备登录、个人头像、在线状态、昵称修改、私聊申请、邀请入群、退群、群管理、WebSocket 推送、历史分页与断线补拉。文本、图片、视频和普通文件均可在已确认的会话中发送。附件和头像可存入服务器磁盘或 SharePoint Online，详见[文件与存储指南](FILES.md)。
 
 ## 本地运行
 
@@ -54,7 +54,9 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 优先级从高到低为命令行、环境变量、配置文件。显式指定的文件不存在、存在未知字段或有效配置值非法时会报错。使用 UTF-8 JSON。Windows 路径可写成 `"D:/ChatData"`。使用 `go run` 时建议指定持久配置文件，如 `go run ./cmd/tr-chat serve -config ./bin/config.json`，避免使用临时构建目录。
 
-**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v6。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v7，包括运行管理命令。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+
+**v7 要求重新登录一次**　旧设备会话缺少设备类型，迁移时统一撤销。账号、群聊、私聊、消息、附件和已读进度保留。升级前请先让原生客户端在登录请求中提交 `deviceType`。现有配置未设置 `files.avatars` 时，服务端会从配置模板读取默认值。
 
 **升级影响**　v5 之前的测试私聊需要重新取得同意，确认前的消息不会出现在新加入身份的历史中。v6 保留在群成员原有的可见起点和已读位置。已有群与新群都默认向此后加入的成员开放全部历史，包含升级前发出的邀请。要限制范围，请在受邀人接受前修改群设置。
 
@@ -80,13 +82,57 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 本机开发可用 HTTP 和 WS。对外使用同域 HTTPS 和 WSS 反向代理，保留 Host 并转发 WebSocket 升级。服务自身不终止 TLS。JSON 请求设置 Content-Type 为 application/json。成功响应含 data 和 requestId，失败响应含 code、message 和 requestId。
 
-1. POST `/api/v1/session` 提交 account、password 和 deviceName。原生端把返回的 token 放入后续 HTTP 请求和 WebSocket 握手的 Authorization Bearer 头。凭证有效期为 7 天。
+1. POST `/api/v1/session` 提交 account、password、deviceName、deviceType，可选 clientVersion。原生端把返回的 token 放入后续 HTTP 请求和 WebSocket 握手的 Authorization Bearer 头。凭证有效期为 7 天。
 2. 浏览器从同源 HTTPS 页面登录，使用 Secure、HttpOnly 会话 Cookie。登录或 GET `/api/v1/session` 返回的 csrfToken 需通过 X-CSRF-Token 头附在后续写请求中。DELETE 同一地址退出并断开该设备的连接。
 3. 连到 `/ws/v1`，收到 session.ready 后核对会话。服务器推送 message.created 与 read.updated。上行消息统一走 HTTP。
 4. GET `/api/v1/users?account=bob` 查找对方。POST `/api/v1/conversations` 提交 kind 为 direct、peerId 和 clientRequestId。首次申请待对方确认。只有建立会话后才有本人的 membershipId，详见下方邀请流程。
 5. POST `/api/v1/conversations/{id}/messages` 提交 membershipId、clientMessageId、type 为 text 和 text。正文最多 16 KiB。客户端请求编号采用小写标准 UUID，同一条消息重试沿用原编号。
 6. GET 同一地址取最新页。用 beforeSeq 向前翻页或 afterSeq 向后补齐。两种参数均不含边界，互斥。默认 30 条，上限 100 条。
 7. GET `/api/v1/conversations` 查看会话摘要，GET `/api/v1/sync/conversations` 核对进度。PUT `/api/v1/conversations/{id}/read` 提交 membershipId 和 readSeq。ID、序号和未读数在 JSON 中均为字符串。
+
+## 四类设备登录
+
+每个账号最多同时保留四个有效登录。原生客户端在构建时固定 `deviceType`，`deviceName` 用于描述设备，`clientVersion` 可记录发行版本，最多 64 个 UTF-8 字节。同类不同版本仍共用一个登录名额。服务端按客户端声明的类别管理登录，未做硬件或安装包签名校验。
+
+| 发行版 | deviceType | 登录方式 |
+| --- | --- | --- |
+| 手机 | `mobile` | Bearer |
+| 桌面 | `desktop` | Bearer |
+| 平板 | `tablet` | Bearer |
+| 网页 | `web` | 同源 HTTPS Cookie，同一会话可打开多个标签页 |
+
+原生端登录请求示例
+
+```json
+{
+  "account": "alice",
+  "password": "示例密码，请替换",
+  "deviceName": "Alice 的平板",
+  "deviceType": "tablet",
+  "clientVersion": "1.2.0"
+}
+```
+
+- 网页带 `Origin` 或 `X-Session-Mode: cookie` 时可省略类型，服务端归入 `web`。显式选择 `web` 也使用 Cookie。网页声明原生类型、原生端缺少类型或类型无效返回 400。
+- 同类登录成功后会撤销上一份凭证，立即断开其全部 WebSocket。密码错误不会影响现有登录。退出只撤销当前设备会话。另一浏览器登录会替换此前的网页会话，同一浏览器各标签页应共用 Cookie。
+- 登录和查询 `GET /api/v1/session` 会返回 `deviceSessionId`、`deviceType`、可选的 `clientVersion` 和 `expiresAt`。连接断开后先用该接口确认凭证，收到 401 / SESSION_EXPIRED 时停止重连并回到登录页面。
+
+## 个人头像与在线状态
+
+| 操作 | 方法与路径 | 说明 |
+| --- | --- | --- |
+| 上传或替换本人头像 | PUT `/api/v1/users/me/avatar` | multipart/form-data，仅有一个 `file` 文件。成功后返回更新后的个人资料 |
+| 删除本人头像 | DELETE `/api/v1/users/me/avatar` | 可重复删除，返回不含 avatarUrl 的资料 |
+| 读取当前头像 | GET `/api/v1/users/{uid}/avatar` | 需登录。优先使用资料中带版本号的 avatarUrl，失效时返回 404 |
+| 查看用户资料 | GET `/api/v1/users/{uid}` 或 GET `/api/v1/users?account=alice` | 返回 userId、displayName、可选 avatarUrl 和有权查看的 online |
+
+已登录用户可以查看基本资料和头像。`avatarUrl` 是同源相对路径，读取时仍需认证。未设置时省略该字段。登录信息、群成员和私聊摘要的 `peer` 均提供头像，邀请列表提供 `inviterAvatarUrl`。更换或删除后，本人收到 `profile.changed`，共同会话成员收到 `conversation.changed`，客户端刷新对应资料。详见[头像处理与配置](FILES.md#个人头像)。
+
+**在线判定**　任意设备有一条通过认证的 WebSocket 即为在线。仅完成 HTTP 登录时仍为离线。所有设备的最后一条连接断开后才变为离线。网络异常时，服务端通过每 30 秒一次的心跳和 5 秒响应超时发现断线。
+
+- 本人、已确认的私聊对象和共同群聊的当前成员可查看 `online`。无共同会话的用户资料省略该字段。待接受的邀请不会授予在线状态查看权。
+- 私聊取 `GET /api/v1/conversations` 中的 `peer.online`，群聊取成员列表中的 `online`。登录或重连后刷新这些数据，成员关系变化后重新核对。
+- WebSocket 事件 `presence.changed` 的 `data` 形如 `{"userId":"18","online":true}`。仅在用户从离线变为在线或从在线变为离线时通知共同会话成员。按用户 ID 合并多个会话中的状态。在线状态只保存在内存，断线期间的变化不补发。
 
 ## 修改昵称、私聊申请与入群邀请
 

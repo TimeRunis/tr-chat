@@ -42,3 +42,15 @@ type Message struct {
 	FileID          sql.NullInt64
 	CreatedAt       int64
 }
+
+type UserAvatar struct {
+	ID              int64
+	UserID          int64
+	StorageConfigID string
+	Provider        string
+	ObjectRef       string
+	ByteSize        int64
+	State           string
+	LeaseUntil      sql.NullInt64
+	CreatedAt       int64
+}

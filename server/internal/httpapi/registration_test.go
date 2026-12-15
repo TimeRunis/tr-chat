@@ -42,7 +42,7 @@ func TestRegistrationModes(t *testing.T) {
 	}
 	// The local administrator path and existing accounts remain available.
 	f.user(t, "private")
-	login := object{"account": "café", "password": req["password"], "deviceName": "mobile"}
+	login := object{"account": "café", "password": req["password"], "deviceName": "mobile", "deviceType": "mobile"}
 	if got := f.request(t, "POST", "/api/v1/session", "", login, 200); got["userId"] != registered["userId"] || got["token"] == nil {
 		t.Fatal("existing user cannot log in")
 	}

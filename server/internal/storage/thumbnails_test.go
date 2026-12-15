@@ -162,6 +162,7 @@ func TestThumbnailSettings(t *testing.T) {
 	cfg.Enabled = false
 	settings := Config{
 		Default: "disk", MaxBytes: 1000, UserQuotaBytes: 2000, ReadyTTL: "1h", Timeout: "1m", MaxTransfers: 2,
+		Avatars:  AvatarConfig{MaxBytes: 1000, MaxPixels: 1000000, MaxEdge: 120, MaxConcurrent: 1},
 		Backends: map[string]Backend{"disk": {Type: "local", Directory: "files"}}, Thumbnails: cfg,
 	}
 	s, err := New(settings, t.TempDir())

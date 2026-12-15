@@ -230,9 +230,13 @@ func (s *Service) Upload(ctx context.Context, stores *storage.Stores, uid, cid i
 }
 
 func locate(stores *storage.Stores, a query.Attachment) (storage.Driver, storage.Ref, error) {
-	target, ok := stores.Targets[a.StorageConfigID]
+	return locateObject(stores, a.StorageConfigID, a.Provider, a.ObjectRef)
+}
+
+func locateObject(stores *storage.Stores, configID, provider, objectRef string) (storage.Driver, storage.Ref, error) {
+	target, ok := stores.Targets[configID]
 	var ref storage.Ref
-	if !ok || target.Kind != a.Provider || json.Unmarshal([]byte(a.ObjectRef), &ref) != nil {
+	if !ok || target.Kind != provider || json.Unmarshal([]byte(objectRef), &ref) != nil {
 		return nil, ref, ErrStorage
 	}
 	return target.Driver, ref, nil
@@ -295,11 +299,15 @@ func (s *Service) CleanFiles(ctx context.Context, stores *storage.Stores) {
 				break
 			}
 			more, err := s.cleanOne(ctx, stores)
+			avatars, avatarErr := s.cleanAvatar(ctx, stores)
 			stores.Release()
+			if avatarErr != nil && ctx.Err() == nil {
+				slog.Warn("清理头像失败", "error", avatarErr)
+			}
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("清理附件失败", "error", err)
 			}
-			if !more || ctx.Err() != nil {
+			if (!more && !avatars) || ctx.Err() != nil {
 				break
 			}
 		}

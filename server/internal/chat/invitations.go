@@ -14,16 +14,17 @@ var ErrInvitation = errors.New("invitation is no longer actionable")
 var ErrAlreadyMember = errors.New("already in group")
 
 type Invitation struct {
-	Kind           string     `json:"kind"`
-	InviteeID      int64      `json:"inviteeId,string,omitempty"`
-	ID             int64      `json:"invitationId,string"`
-	ConversationID int64      `json:"conversationId,string"`
-	State          string     `json:"state"`
-	Title          string     `json:"title,omitempty"`
-	InviterID      int64      `json:"inviterId,string,omitempty"`
-	InviterName    string     `json:"inviterName,omitempty"`
-	CreatedAt      *time.Time `json:"createdAt,omitempty"`
-	Membership     string     `json:"membershipId,omitempty"`
+	Kind             string     `json:"kind"`
+	InviteeID        int64      `json:"inviteeId,string,omitempty"`
+	ID               int64      `json:"invitationId,string"`
+	ConversationID   int64      `json:"conversationId,string"`
+	State            string     `json:"state"`
+	Title            string     `json:"title,omitempty"`
+	InviterID        int64      `json:"inviterId,string,omitempty"`
+	InviterName      string     `json:"inviterName,omitempty"`
+	InviterAvatarURL string     `json:"inviterAvatarUrl,omitempty"`
+	CreatedAt        *time.Time `json:"createdAt,omitempty"`
+	Membership       string     `json:"membershipId,omitempty"`
 }
 
 func invite(ctx context.Context, q *query.Queries, cid, uid, target int64) (int64, error) {
@@ -72,7 +73,7 @@ func (s *Service) Invitations(ctx context.Context, uid, cursor, limit int64) (Pa
 			break
 		}
 		created := time.UnixMilli(r.CreatedAt).UTC()
-		page.Items = append(page.Items, Invitation{ID: r.ID, ConversationID: r.ConversationID, Kind: r.Kind, Title: r.Title.String, State: "pending", InviterID: r.InviterID, InviterName: r.DisplayName, CreatedAt: &created})
+		page.Items = append(page.Items, Invitation{ID: r.ID, ConversationID: r.ConversationID, Kind: r.Kind, Title: r.Title.String, State: "pending", InviterID: r.InviterID, InviterName: r.DisplayName, InviterAvatarURL: avatarURL(r.InviterID, r.AvatarID), CreatedAt: &created})
 	}
 	return page, nil
 }

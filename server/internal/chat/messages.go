@@ -195,6 +195,7 @@ type Progress struct {
 
 type Summary struct {
 	Progress
+	Peer     *User     `json:"peer,omitempty"`
 	Kind     string    `json:"kind"`
 	Last     *Message  `json:"lastMessage"`
 	ActiveAt time.Time `json:"lastActivityAt"`
@@ -254,6 +255,9 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 		if r.Kind == "group" {
 			item.Role = r.Role
 			item.HistoryPolicy = historyPolicy(r.HistoryLimit)
+		} else if r.PeerID.Valid {
+			peer := profile(r.PeerID.Int64, r.DisplayName, r.AvatarID)
+			item.Peer = &peer
 		}
 		if r.LastID.Valid {
 			item.Last = &Message{ID: r.LastID.Int64, ConversationID: r.ID, Seq: r.LatestSeq, SenderID: r.SenderID.Int64, ClientID: r.ClientMessageID.String, Type: "text", Text: r.Body.String, CreatedAt: time.UnixMilli(r.CreatedAt.Int64).UTC()}

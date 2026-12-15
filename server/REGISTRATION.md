@@ -117,7 +117,7 @@ $id = Read-Host '要撤销的邀请码 ID'
 }
 ```
 
-随后调用 `POST /api/v1/session`，提交 account、password 和 deviceName。浏览器 Cookie 与移动端 Bearer 登录方式见[客户端联调说明](README.md)。
+随后调用 `POST /api/v1/session`，提交 account、password、deviceName、deviceType 和可选 clientVersion。手机、桌面、平板和网页每类允许一个有效登录。详见[四类设备登录](README.md#四类设备登录)。
 
 ### 错误处理
 
@@ -153,7 +153,7 @@ if ($mode -eq 'invite') { $body.inviteCode = Read-Host '邀请码' -MaskInput }
 try {
     $registered = Invoke-RestMethod -Method Post -Uri "$base/register" -ContentType 'application/json; charset=utf-8' -Body ($body | ConvertTo-Json)
     $registered.data
-    $login = @{ account = $account; password = $password; deviceName = 'PowerShell' }
+    $login = @{ account = $account; password = $password; deviceName = 'PowerShell'; deviceType = 'desktop' }
     $session = Invoke-RestMethod -Method Post -Uri "$base/session" -ContentType 'application/json; charset=utf-8' -Body ($login | ConvertTo-Json)
     $session.data.userId
 } finally {
@@ -163,6 +163,6 @@ try {
 
 ## 5. 升级与排查
 
-- 首次打开旧库时自动迁移到 v6。v4 引入邀请码密文，v5 增加私聊申请与入群邀请，v6 增加群历史范围和群文件索引。注册邀请码仍保留原有次数。升级前建议停服并备份完整数据目录。
+- 首次打开旧库时自动迁移到 v7。v4 引入邀请码密文，v5 增加私聊申请与入群邀请，v6 增加群历史范围和群文件索引，v7 增加头像及四类登录限制。旧的无类型设备会话失效，需重新登录。注册邀请码仍保留原有次数。升级前建议停服并备份完整数据目录。
 - 如果创建的码立即不可用，先核对服务启动日志中的配置文件、数据目录及客户端服务器地址，再运行 `invite-check` 和 `invite-list`，确认编号、状态和服务器时间。
 - 启用 open 会允许所有能访问服务的人创建账号。公网部署应配置 HTTPS、请求频率限制和监控。应用已限制并行密码散列任务数量，尚未提供按来源地址的注册频率限制。

@@ -27,6 +27,8 @@ type GroupMember struct {
 	ConversationID int64  `json:"conversationId,string"`
 	UserID         int64  `json:"userId,string"`
 	DisplayName    string `json:"displayName,omitempty"`
+	AvatarURL      string `json:"avatarUrl,omitempty"`
+	Online         *bool  `json:"online,omitempty"`
 	Membership     string `json:"membershipId,omitempty"`
 	Role           string `json:"role,omitempty"`
 	Active         bool   `json:"active"`
@@ -178,7 +180,7 @@ func (s *Service) Members(ctx context.Context, uid, cid int64) (Page[GroupMember
 	}
 	page.Items = make([]GroupMember, len(rows))
 	for i, m := range rows {
-		page.Items[i] = GroupMember{ConversationID: cid, UserID: m.UserID, DisplayName: m.DisplayName, Membership: m.MembershipID, Role: m.Role, Active: true}
+		page.Items[i] = GroupMember{ConversationID: cid, UserID: m.UserID, DisplayName: m.DisplayName, AvatarURL: avatarURL(m.UserID, m.AvatarID), Membership: m.MembershipID, Role: m.Role, Active: true}
 	}
 	return page, nil
 }
@@ -281,7 +283,7 @@ func groupMember(ctx context.Context, q *query.Queries, cid, target int64) (Grou
 	if err != nil {
 		return GroupMember{}, err
 	}
-	return GroupMember{ConversationID: cid, UserID: row.UserID, DisplayName: row.DisplayName, Membership: row.MembershipID, Role: row.Role, Active: true}, nil
+	return GroupMember{ConversationID: cid, UserID: row.UserID, DisplayName: row.DisplayName, AvatarURL: avatarURL(row.UserID, row.AvatarID), Membership: row.MembershipID, Role: row.Role, Active: true}, nil
 }
 
 func (s *Service) SetRole(ctx context.Context, uid, cid, target int64, membership, role string) (GroupMember, error) {

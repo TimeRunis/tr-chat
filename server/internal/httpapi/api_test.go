@@ -91,7 +91,7 @@ func (f *fixture) user(t *testing.T, account string) (string, string) {
 	if _, err := chat.New(f.db).CreateUser(t.Context(), account, account, password); err != nil {
 		t.Fatal(err)
 	}
-	s := f.request(t, "POST", "/api/v1/session", "", object{"account": strings.ToUpper(account), "password": password, "deviceName": "test"}, 200)
+	s := f.request(t, "POST", "/api/v1/session", "", object{"account": strings.ToUpper(account), "password": password, "deviceName": "test", "deviceType": "mobile"}, 200)
 	return s["userId"].(string), s["token"].(string)
 }
 func (f *fixture) socket(t *testing.T, token string) *websocket.Conn {

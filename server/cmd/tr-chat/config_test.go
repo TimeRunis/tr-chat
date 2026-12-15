@@ -70,6 +70,23 @@ func TestThumbnailDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestAvatarDefaultsAndOverrides(t *testing.T) {
+	base, err := readConfig("config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"files":{"avatars":{"maxEdge":160}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := readConfig(path)
+	want := base.Files.Avatars
+	want.MaxEdge = 160
+	if err != nil || cfg.Files.Avatars != want || want.MaxPixels == 0 || want.MaxBytes == 0 || want.MaxConcurrent == 0 {
+		t.Fatal(cfg.Files.Avatars, err)
+	}
+}
+
 func TestConfigPrecedence(t *testing.T) {
 	isolateConfig(t)
 	dir := t.TempDir()

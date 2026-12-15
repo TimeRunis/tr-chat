@@ -22,8 +22,8 @@ func TestOpenAndRollback(t *testing.T) {
 		t.Fatal(mode, err)
 	}
 	for sql, want := range map[string]int{
-		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 6, "PRAGMA query_only": 1,
-		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 9,
+		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 7, "PRAGMA query_only": 1,
+		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 10,
 	} {
 		var n int
 		if err = db.read.QueryRow(sql).Scan(&n); err != nil || n != want {
@@ -102,7 +102,7 @@ func TestUpgradePreservesDirectChat(t *testing.T) {
 	}
 }
 
-func TestUpgradeFromV2PreservesGroupAndSession(t *testing.T) {
+func TestUpgradeFromV2PreservesGroupAndRevokesUntypedSession(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "chat.db"))
 	if err != nil {
@@ -138,10 +138,10 @@ func TestUpgradeFromV2PreservesGroupAndSession(t *testing.T) {
 	}
 	defer current.Close()
 	session, err := current.Read.CurrentSession(ctx, query.CurrentSessionParams{TokenDigest: "old-digest", ExpiresAt: 2})
-	if err != nil || session.UserID != 1 {
+	if !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(session, err)
 	}
-	actor, err := current.Read.GroupActor(ctx, query.GroupActorParams{ConversationID: 1, UserID: session.UserID})
+	actor, err := current.Read.GroupActor(ctx, query.GroupActorParams{ConversationID: 1, UserID: 1})
 	if err != nil || actor.Role != "owner" || actor.MembershipID != "old-member" {
 		t.Fatal(actor, err)
 	}

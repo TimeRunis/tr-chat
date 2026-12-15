@@ -88,9 +88,10 @@ func (q *Queries) DirectPending(ctx context.Context, conversationID int64) (Dire
 }
 
 const invitationInbox = `-- name: InvitationInbox :many
-SELECT i.id,i.conversation_id,c.kind,c.title,i.inviter_id,u.display_name,i.created_at
+SELECT i.id,i.conversation_id,c.kind,c.title,i.inviter_id,u.display_name,i.created_at,a.id AS avatar_id
 FROM conversation_invitation i JOIN conversation c ON i.conversation_id=c.id
 JOIN chat_user u ON u.id=i.inviter_id
+LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
 WHERE i.invitee_id=? AND i.state='pending' AND c.dissolved_at IS NULL AND i.id>?
 ORDER BY i.id LIMIT ?
 `
@@ -109,6 +110,7 @@ type InvitationInboxRow struct {
 	InviterID      int64
 	DisplayName    string
 	CreatedAt      int64
+	AvatarID       sql.NullInt64
 }
 
 func (q *Queries) InvitationInbox(ctx context.Context, arg InvitationInboxParams) ([]InvitationInboxRow, error) {
@@ -128,6 +130,7 @@ func (q *Queries) InvitationInbox(ctx context.Context, arg InvitationInboxParams
 			&i.InviterID,
 			&i.DisplayName,
 			&i.CreatedAt,
+			&i.AvatarID,
 		); err != nil {
 			return nil, err
 		}

@@ -41,16 +41,27 @@ func New(db *store.DB) *Service {
 }
 
 type User struct {
-	ID   int64  `json:"userId,string"`
-	Name string `json:"displayName"`
+	ID        int64  `json:"userId,string"`
+	Name      string `json:"displayName"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	Online    *bool  `json:"online,omitempty"`
+}
+
+type Device struct {
+	Name    string `json:"deviceName"`
+	Type    string `json:"deviceType"`
+	Version string `json:"clientVersion"`
 }
 
 type Session struct {
 	User
-	DeviceID  int64     `json:"deviceSessionId,string"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	Token     string    `json:"token,omitempty"`
-	CSRF      string    `json:"csrfToken,omitempty"`
+	DeviceID      int64     `json:"deviceSessionId,string"`
+	DeviceType    string    `json:"deviceType"`
+	ClientVersion string    `json:"clientVersion,omitempty"`
+	ReplacedID    int64     `json:"-"`
+	ExpiresAt     time.Time `json:"expiresAt"`
+	Token         string    `json:"token,omitempty"`
+	CSRF          string    `json:"csrfToken,omitempty"`
 }
 
 func accountKey(a string) string {
@@ -136,9 +147,15 @@ func (s *Service) createAccount(ctx context.Context, account, name, password, in
 	return User{ID: id, Name: name}, nil
 }
 
-func (s *Service) Login(ctx context.Context, account, password, device string) (Session, error) {
+func (s *Service) Login(ctx context.Context, account, password string, device Device) (Session, error) {
 	var session Session
-	if len(password) > 1024 || len(account) > 128 || len(device) > 200 || strings.TrimSpace(device) == "" {
+	switch device.Type {
+	case "mobile", "desktop", "tablet", "web":
+	default:
+		return session, ErrInvalid
+	}
+	if len(password) > 1024 || len(account) > 128 || len(device.Name) > 200 || strings.TrimSpace(device.Name) == "" ||
+		len(device.Version) > 64 || strings.IndexFunc(device.Version, unicode.IsControl) >= 0 {
 		return session, ErrInvalid
 	}
 	select {
@@ -158,10 +175,16 @@ func (s *Service) Login(ctx context.Context, account, password, device string) (
 	rand.Read(raw)
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	session = Session{User: User{u.ID, u.DisplayName}, Token: token, ExpiresAt: now.Add(7 * 24 * time.Hour)}
+	session = Session{User: profile(u.ID, u.DisplayName, u.AvatarID), Token: token, ExpiresAt: now.Add(7 * 24 * time.Hour), DeviceType: device.Type, ClientVersion: device.Version}
 	err = s.db.Write(ctx, func(q *query.Queries) error {
-		var err error
-		session.DeviceID, err = q.NewSession(ctx, query.NewSessionParams{UserID: u.ID, TokenDigest: digest(token), DeviceName: device, CreatedAt: now.UnixMilli(), ExpiresAt: session.ExpiresAt.UnixMilli()})
+		// Replace only this build's device type. Failed inserts roll back revocation.
+		old, err := q.ReplaceDevice(ctx, query.ReplaceDeviceParams{UserID: u.ID, DeviceType: present(device.Type), RevokedAt: millis(now)})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		session.ReplacedID = old
+		session.DeviceID, err = q.NewSession(ctx, query.NewSessionParams{UserID: u.ID, TokenDigest: digest(token), DeviceName: device.Name,
+			DeviceType: present(device.Type), ClientVersion: device.Version, CreatedAt: now.UnixMilli(), ExpiresAt: session.ExpiresAt.UnixMilli()})
 		return err
 	})
 	return session, err
@@ -175,7 +198,8 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Session, erro
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrExpired
 	}
-	return Session{User: User{row.UserID, row.DisplayName}, DeviceID: row.ID, ExpiresAt: time.UnixMilli(row.ExpiresAt).UTC()}, err
+	return Session{User: profile(row.UserID, row.DisplayName, row.AvatarID), DeviceID: row.ID,
+		DeviceType: row.DeviceType.String, ClientVersion: row.ClientVersion, ExpiresAt: time.UnixMilli(row.ExpiresAt).UTC()}, err
 }
 
 func (s *Service) Logout(ctx context.Context, id int64) error {
@@ -192,7 +216,38 @@ func (s *Service) Lookup(ctx context.Context, account string) (User, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
-	return User{row.ID, row.DisplayName}, err
+	return profile(row.ID, row.DisplayName, row.AvatarID), err
+}
+
+func (s *Service) CanSeePresence(ctx context.Context, viewer, uid int64) (bool, error) {
+	if viewer == uid {
+		return true, nil
+	}
+	_, err := s.db.Read.SharedConversation(ctx, query.SharedConversationParams{ViewerID: viewer, PeerID: uid})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Service) PresencePeers(ctx context.Context, uid int64) ([]int64, error) {
+	return s.db.Read.PresencePeers(ctx, uid)
+}
+
+func notifyProfile(ctx context.Context, q *query.Queries, uid int64) error {
+	now := time.Now().UnixMilli()
+	if err := q.NotifyProfile(ctx, query.NotifyProfileParams{Uid: uid, Ts: now}); err != nil {
+		return err
+	}
+	return q.NotifyRosterChange(ctx, query.NotifyRosterChangeParams{Uid: uid, Ts: now})
+}
+
+func (s *Service) Profile(ctx context.Context, uid int64) (User, error) {
+	row, err := s.db.Read.Profile(ctx, uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	return profile(row.ID, row.DisplayName, row.AvatarID), err
 }
 
 func (s *Service) RenameSelf(ctx context.Context, uid int64, name string) (User, error) {
@@ -208,14 +263,11 @@ func (s *Service) RenameSelf(ctx context.Context, uid int64, name string) (User,
 		if err = q.SetDisplayName(ctx, query.SetDisplayNameParams{ID: uid, DisplayName: name}); err != nil {
 			return err
 		}
-		now := time.Now().UnixMilli()
-		if err = q.NotifyProfile(ctx, query.NotifyProfileParams{Uid: uid, Ts: now}); err != nil {
-			return err
-		}
-		return q.NotifyRosterChange(ctx, query.NotifyRosterChangeParams{Uid: uid, Ts: now})
+		return notifyProfile(ctx, q, uid)
 	})
-	if err == nil {
-		s.signal()
+	if err != nil {
+		return User{}, err
 	}
-	return User{ID: uid, Name: name}, err
+	s.signal()
+	return s.Profile(ctx, uid)
 }

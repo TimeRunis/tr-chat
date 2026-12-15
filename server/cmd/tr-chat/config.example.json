@@ -13,6 +13,12 @@
     "maxTransfers": 4,
     "timeout": "10m",
     "readyTTL": "24h",
+    "avatars": {
+      "maxBytes": 5242880,
+      "maxPixels": 16000000,
+      "maxEdge": 512,
+      "maxConcurrent": 2
+    },
     "thumbnails": {
       "enabled": true,
       "maxEdge": 480,

@@ -32,6 +32,7 @@ func withThumbnails(t *testing.T, dir, backend, ffmpeg string) *fixture {
 		t.Fatal(err)
 	}
 	cfg := storage.Config{Default: backend, MaxBytes: 131072, UserQuotaBytes: 131072, MaxTransfers: 3, ReadyTTL: "1h", Timeout: "1m", Backends: map[string]storage.Backend{"disk": {Type: "local", Directory: "disk"}, "next": {Type: "local", Directory: "other"}}}
+	cfg.Avatars = storage.AvatarConfig{MaxBytes: 65536, MaxPixels: 1000000, MaxEdge: 120, MaxConcurrent: 1}
 	cfg.Thumbnails = storage.ThumbnailConfig{Enabled: true, MaxEdge: 120, MaxBytes: 1 << 20, CacheBytes: 2 << 20, MaxConcurrent: 1, Timeout: "5s", FFmpegPath: ffmpeg, JPEGQScale: 4, MaxPixels: 1000000}
 	stores, err := storage.New(cfg, dir)
 	if err != nil {

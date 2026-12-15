@@ -19,6 +19,9 @@ func (a *API) members(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		failure(w, err)
 		return
 	}
+	for i := range members.Items {
+		members.Items[i].Online = a.hub.online(members.Items[i].UserID)
+	}
 	success(w, members)
 }
 
@@ -76,6 +79,7 @@ func (a *API) setRole(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		failure(w, err)
 		return
 	}
+	member.Online = a.hub.online(member.UserID)
 	success(w, member)
 }
 
@@ -133,6 +137,7 @@ func (a *API) renameSelf(w http.ResponseWriter, r *http.Request, s chat.Session)
 		failure(w, err)
 		return
 	}
+	user.Online = a.hub.online(s.ID)
 	success(w, user)
 }
 func (a *API) leave(w http.ResponseWriter, r *http.Request, s chat.Session) {

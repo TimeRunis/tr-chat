@@ -17,10 +17,12 @@ SELECT membership_id, visible_from_seq FROM conversation_member WHERE conversati
 -- name: ConversationRows :many
 SELECT c.id,c.kind,c.latest_seq,c.last_activity_at,c.history_limit,m.membership_id,m.visible_from_seq,m.role,
        m.read_seq,m.sent_count,m.sent_at_read,coalesce(c.title,u.display_name,'') AS display_name,
+       u.id AS peer_id,a.id AS avatar_id,
        msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at, msg.file_id
 FROM conversation_member m JOIN conversation c ON m.conversation_id=c.id
-LEFT JOIN conversation_member peer ON c.kind='direct' AND peer.conversation_id=c.id AND peer.user_id!=m.user_id
+LEFT JOIN conversation_member peer ON c.kind='direct' AND peer.conversation_id=c.id AND peer.user_id!=m.user_id AND peer.active=1
 LEFT JOIN chat_user u ON u.id=peer.user_id
+LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
 LEFT JOIN message msg ON msg.conversation_id=c.id AND msg.seq=c.latest_seq AND msg.seq>=m.visible_from_seq
 WHERE m.user_id=sqlc.arg(user_id) AND m.active=1 AND c.dissolved_at IS NULL
 AND (CAST(sqlc.arg(targets) AS TEXT)='[]' OR c.id IN (SELECT value FROM json_each(sqlc.arg(targets))))

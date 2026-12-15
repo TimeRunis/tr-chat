@@ -67,37 +67,12 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		return
 	}
 	a.transfer(w, r, func(ctx context.Context) {
-		r.Body = http.MaxBytesReader(w, r.Body, a.files.MaxBytes+(128<<10))
-		if err := r.ParseMultipartForm(64 << 10); err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge) {
-				problem(w, 413, "FILE_TOO_LARGE", "文件或表单过大")
-			} else {
-				failure(w, chat.ErrInvalid)
-			}
-			return
-		}
-		form := r.MultipartForm
-		defer form.RemoveAll()
-		if len(form.Value) != 2 || len(form.Value["clientUploadId"]) != 1 || len(form.Value["membershipId"]) != 1 || len(form.File) != 1 || len(form.File["file"]) != 1 {
-			failure(w, chat.ErrInvalid)
-			return
-		}
-		header := form.File["file"][0]
-		if header.Size > a.files.MaxBytes {
-			problem(w, 413, "FILE_TOO_LARGE", "文件过大")
-			return
-		}
-		if header.Size == 0 {
-			failure(w, chat.ErrInvalid)
-			return
-		}
-		file, err := header.Open()
-		if err != nil {
-			failure(w, chat.ErrStorage)
+		header, file := multipartFile(w, r, a.files.MaxBytes, "clientUploadId", "membershipId")
+		if file == nil {
 			return
 		}
 		defer file.Close()
+		form := r.MultipartForm
 		var buf [512]byte
 		n, err := file.ReadAt(buf[:], 0)
 		if err != nil && err != io.EOF {
@@ -119,6 +94,47 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		uploadResponse(w, u, err)
 	})
 }
+
+// net/http removes multipart temporary files after the handler returns.
+func multipartFile(w http.ResponseWriter, r *http.Request, maxBytes int64, fields ...string) (*multipart.FileHeader, multipart.File) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+(128<<10))
+	if err := r.ParseMultipartForm(64 << 10); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge) {
+			problem(w, 413, "FILE_TOO_LARGE", "文件或表单过大")
+		} else {
+			failure(w, chat.ErrInvalid)
+		}
+		return nil, nil
+	}
+	form := r.MultipartForm
+	if len(form.Value) != len(fields) || len(form.File) != 1 || len(form.File["file"]) != 1 {
+		failure(w, chat.ErrInvalid)
+		return nil, nil
+	}
+	for _, field := range fields {
+		if len(form.Value[field]) != 1 {
+			failure(w, chat.ErrInvalid)
+			return nil, nil
+		}
+	}
+	header := form.File["file"][0]
+	if header.Size > maxBytes {
+		problem(w, 413, "FILE_TOO_LARGE", "文件过大")
+		return nil, nil
+	}
+	if header.Size == 0 {
+		failure(w, chat.ErrInvalid)
+		return nil, nil
+	}
+	file, err := header.Open()
+	if err != nil {
+		failure(w, chat.ErrStorage)
+		return nil, nil
+	}
+	return header, file
+}
+
 func (a *API) uploadStatus(w http.ResponseWriter, r *http.Request, s chat.Session) {
 	u, err := a.service.UploadStatus(r.Context(), s.ID, number(chi.URLParam(r, "id"), 0), chi.URLParam(r, "upload"), r.URL.Query().Get("membershipId"))
 	uploadResponse(w, u, err)

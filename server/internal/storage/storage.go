@@ -22,6 +22,7 @@ type Config struct {
 	MaxTransfers   int                `json:"maxTransfers"`
 	ReadyTTL       string             `json:"readyTTL"`
 	Timeout        string             `json:"timeout"`
+	Avatars        AvatarConfig       `json:"avatars"`
 	Thumbnails     ThumbnailConfig    `json:"thumbnails"`
 	Backends       map[string]Backend `json:"backends"`
 }
@@ -36,7 +37,7 @@ type Backend struct {
 	Folder    string `json:"folderId,omitempty"`
 }
 
-// Ref is persisted only in attachment.object_ref. Key is always generated
+// Ref is persisted in private object_ref columns. Key is always generated
 // before a write, even when the remote item ID isn't known yet.
 type Ref struct {
 	Key  string `json:"key"`
@@ -58,6 +59,8 @@ type Stores struct {
 	MaxBytes, Quota int64
 	TTL, Timeout    time.Duration
 	slots           chan struct{}
+	Avatars         AvatarConfig
+	avatarSlots     chan struct{}
 	thumbnails      *thumbnailCache
 }
 
@@ -78,6 +81,12 @@ func New(cfg Config, dir string) (*Stores, error) {
 		return nil, errors.New("请检查 files 的文件大小、用户配额、传输并发、有效期和超时配置")
 	}
 	s := &Stores{Targets: map[string]Target{}, MaxBytes: cfg.MaxBytes, Quota: cfg.UserQuotaBytes, TTL: ttl, Timeout: timeout, slots: make(chan struct{}, cfg.MaxTransfers)}
+	a := cfg.Avatars
+	if a.MaxBytes < 1 || a.MaxBytes > 32<<20 || a.MaxPixels < 1 || a.MaxPixels > 64_000_000 || a.MaxEdge < 1 || a.MaxEdge > 1024 || a.MaxConcurrent < 1 || a.MaxConcurrent > 16 {
+		return nil, errors.New("请检查 files.avatars 的大小、像素、尺寸和并发配置")
+	}
+	s.Avatars = a
+	s.avatarSlots = make(chan struct{}, a.MaxConcurrent)
 	if cfg.Thumbnails.Enabled {
 		cache, err := newThumbnailCache(cfg.Thumbnails)
 		if err != nil {

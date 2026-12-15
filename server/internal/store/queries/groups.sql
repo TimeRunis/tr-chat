@@ -9,8 +9,9 @@ WHERE m.conversation_id=? AND m.user_id=? AND m.active=1
 AND c.kind='group' AND c.dissolved_at IS NULL;
 
 -- name: GroupRoster :many
-SELECT m.user_id,m.role,m.membership_id,u.display_name
+SELECT m.user_id,m.role,m.membership_id,u.display_name,a.id AS avatar_id
 FROM conversation_member m JOIN chat_user u ON u.id=m.user_id
+LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
 WHERE m.conversation_id=sqlc.arg(cid) AND m.active=1
 AND EXISTS (
     SELECT 1 FROM conversation_member viewer JOIN conversation c ON c.id=viewer.conversation_id
@@ -30,8 +31,9 @@ ON CONFLICT(conversation_id,user_id) DO UPDATE SET
 WHERE conversation_member.active=0;
 
 -- name: GroupMember :one
-SELECT m.user_id,m.role,m.membership_id,u.display_name
+SELECT m.user_id,m.role,m.membership_id,u.display_name,a.id AS avatar_id
 FROM conversation_member m JOIN chat_user u ON u.id=m.user_id
+LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
 WHERE m.conversation_id=? AND m.user_id=? AND m.active=1;
 
 -- name: RenameGroup :exec

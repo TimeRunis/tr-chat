@@ -42,7 +42,8 @@ func WithFiles(db *store.DB, mode chat.RegistrationMode, files *storage.Stores) 
 		mode = chat.RegistrationClosed
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &API{service: chat.New(db), registration: mode, hub: newHub(), stop: cancel, files: files}
+	service := chat.New(db)
+	a := &API{service: service, registration: mode, hub: newHub(service), stop: cancel, files: files}
 	r := chi.NewRouter()
 	a.Handler = r
 	r.Use(headers)
@@ -65,12 +66,16 @@ func WithFiles(db *store.DB, mode chat.RegistrationMode, files *storage.Stores) 
 		})
 		r.Post("/register", a.register)
 		r.Post("/session", a.login)
-		r.Get("/session", a.auth(func(w http.ResponseWriter, r *http.Request, s chat.Session) { success(w, s) }))
+		r.Get("/session", a.auth(func(w http.ResponseWriter, r *http.Request, s chat.Session) {
+			s.Online = a.hub.online(s.ID)
+			success(w, s)
+		}))
 		r.Delete("/session", a.auth(a.logout))
 		r.Patch("/users/me", a.auth(a.renameSelf))
 		r.Get("/invitations", a.auth(a.invitations))
 		r.Put("/invitations/{invitation}", a.auth(a.decideInvitation))
 		r.Get("/users", a.auth(a.lookup))
+		r.Get("/users/{uid}", a.auth(a.profile))
 		r.Post("/conversations", a.auth(a.createConversation))
 		r.Patch("/conversations/{id}", a.auth(a.renameGroup))
 		r.Put("/conversations/{id}/history-policy", a.auth(a.setHistoryPolicy))
@@ -84,6 +89,9 @@ func WithFiles(db *store.DB, mode chat.RegistrationMode, files *storage.Stores) 
 		r.Get("/sync/conversations", a.auth(a.progress))
 		r.Get("/conversations/{id}/files", a.auth(a.groupFiles))
 		if files != nil {
+			r.Put("/users/me/avatar", a.auth(a.uploadAvatar))
+			r.Delete("/users/me/avatar", a.auth(a.deleteAvatar))
+			r.Get("/users/{uid}/avatar", a.auth(a.avatar))
 			r.Post("/conversations/{id}/files", a.auth(a.upload))
 			r.Get("/conversations/{id}/uploads/{upload}", a.auth(a.uploadStatus))
 			r.Get("/files/{file}/content", a.auth(a.download))
@@ -220,16 +228,31 @@ func (a *API) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) login(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Account, Password, DeviceName string }
+	var in struct {
+		Account, Password string
+		chat.Device
+	}
 	if !decode(w, r, &in) {
 		return
 	}
-	s, err := a.service.Login(r.Context(), in.Account, in.Password, in.DeviceName)
+	cookie := r.Header.Get("Origin") != "" || r.Header.Get("X-Session-Mode") == "cookie" || in.Type == "web"
+	if cookie {
+		if in.Type != "" && in.Type != "web" {
+			failure(w, chat.ErrInvalid)
+			return
+		}
+		in.Type = "web"
+	}
+	s, err := a.service.Login(r.Context(), in.Account, in.Password, in.Device)
 	if err != nil {
 		failure(w, err)
 		return
 	}
-	if r.Header.Get("Origin") != "" || r.Header.Get("X-Session-Mode") == "cookie" {
+	if s.ReplacedID != 0 {
+		a.hub.disconnect(s.ReplacedID)
+	}
+	s.Online = a.hub.online(s.ID)
+	if cookie {
 		http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.Token, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, Expires: s.ExpiresAt})
 		s.CSRF = csrf(s.Token)
 		s.Token = ""
@@ -288,7 +311,33 @@ func (a *API) lookup(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		failure(w, err)
 		return
 	}
-	success(w, u)
+	a.showProfile(w, r, s.ID, u)
+}
+
+func (a *API) profile(w http.ResponseWriter, r *http.Request, s chat.Session) {
+	uid := number(chi.URLParam(r, "uid"), 0)
+	if uid <= 0 {
+		failure(w, chat.ErrInvalid)
+		return
+	}
+	user, err := a.service.Profile(r.Context(), uid)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	a.showProfile(w, r, s.ID, user)
+}
+
+func (a *API) showProfile(w http.ResponseWriter, r *http.Request, viewer int64, user chat.User) {
+	allowed, err := a.service.CanSeePresence(r.Context(), viewer, user.ID)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	if allowed {
+		user.Online = a.hub.online(user.ID)
+	}
+	success(w, user)
 }
 
 func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.Session) {
@@ -326,6 +375,9 @@ func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s chat.
 	if err != nil {
 		failure(w, err)
 		return
+	}
+	if item.Peer != nil {
+		item.Peer.Online = a.hub.online(item.Peer.ID)
 	}
 	success(w, item)
 }
@@ -369,6 +421,11 @@ func (a *API) list(w http.ResponseWriter, r *http.Request, s chat.Session) {
 	if err != nil {
 		failure(w, err)
 		return
+	}
+	for _, item := range page.Items {
+		if item.Peer != nil {
+			item.Peer.Online = a.hub.online(item.Peer.ID)
+		}
 	}
 	success(w, page)
 }

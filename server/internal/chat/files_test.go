@@ -41,7 +41,7 @@ func TestCleanupAndMembershipChangeDuringUpload(t *testing.T) {
 	}
 	defer db.Close()
 	s := New(db)
-	stores, err := storage.New(storage.Config{Default: "local", MaxBytes: 100, UserQuotaBytes: 200, ReadyTTL: "1h", Timeout: "1m", MaxTransfers: 2, Backends: map[string]storage.Backend{"local": {Type: "local", Directory: "disk"}}}, dir)
+	stores, err := storage.New(storage.Config{Default: "local", MaxBytes: 100, UserQuotaBytes: 200, ReadyTTL: "1h", Timeout: "1m", MaxTransfers: 2, Avatars: storage.AvatarConfig{MaxBytes: 100, MaxPixels: 1000, MaxEdge: 32, MaxConcurrent: 1}, Backends: map[string]storage.Backend{"local": {Type: "local", Directory: "disk"}}}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
