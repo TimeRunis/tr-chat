@@ -182,6 +182,7 @@ func (s *Service) History(ctx context.Context, uid, cid, before, after, limit in
 }
 
 type Progress struct {
+	AvatarURL     string         `json:"avatarUrl,omitempty"`
 	HistoryPolicy *HistoryPolicy `json:"historyPolicy,omitempty"`
 	ID            int64          `json:"conversationId,string"`
 	Role          string         `json:"role,omitempty"`
@@ -222,6 +223,7 @@ func (s *Service) Sync(ctx context.Context, uid, cursor, limit int64) (Page[Prog
 		if r.Kind == "group" {
 			p.Role = r.Role
 			p.HistoryPolicy = historyPolicy(r.HistoryLimit)
+			p.AvatarURL = groupAvatarURL(r.ID, r.GroupAvatarID)
 			p.Title = r.Title.String
 		}
 		out.Items = append(out.Items, p)
@@ -255,6 +257,7 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 		if r.Kind == "group" {
 			item.Role = r.Role
 			item.HistoryPolicy = historyPolicy(r.HistoryLimit)
+			item.AvatarURL = groupAvatarURL(r.ID, r.GroupAvatarID)
 		} else if r.PeerID.Valid {
 			peer := profile(r.PeerID.Int64, r.DisplayName, r.AvatarID)
 			item.Peer = &peer

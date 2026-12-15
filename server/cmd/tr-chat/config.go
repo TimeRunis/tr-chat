@@ -64,7 +64,7 @@ func ensureConfig(path string) error {
 
 func readConfig(path string) (config, error) {
 	var cfg config
-	// Existing installations inherit image limits from the template.
+	// Existing installations inherit directory templates and image limits.
 	// Local generation still requires an explicit ffmpegPath.
 	var defaults config
 	if err := json.Unmarshal(configTemplate, &defaults); err != nil {
@@ -72,6 +72,7 @@ func readConfig(path string) (config, error) {
 	}
 	cfg.Files.Thumbnails = defaults.Files.Thumbnails
 	cfg.Files.Avatars = defaults.Files.Avatars
+	cfg.Files.Paths = defaults.Files.Paths
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return cfg, err
@@ -139,5 +140,5 @@ func (cfg *config) resolve(flags *flag.FlagSet) error {
 	if err != nil || cfg.inviteTTL < time.Second {
 		return errors.New("invite.ttl 必须是至少 1 秒的时长")
 	}
-	return nil
+	return cfg.Files.Paths.Validate()
 }

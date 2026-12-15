@@ -11,9 +11,9 @@ import (
 )
 
 const claimExpiredAvatar = `-- name: ClaimExpiredAvatar :one
-UPDATE user_avatar SET state='deleting',lease_until=?1
-WHERE id=(SELECT a.id FROM user_avatar a WHERE a.lease_until<=?2
-          ORDER BY a.lease_until LIMIT 1) RETURNING id, user_id, storage_config_id, provider, object_ref, byte_size, state, lease_until, created_at
+UPDATE avatar SET state='deleting',lease_until=?1
+WHERE id=(SELECT a.id FROM avatar a WHERE a.lease_until<=?2
+          ORDER BY a.lease_until LIMIT 1) RETURNING id, user_id, storage_config_id, provider, object_ref, byte_size, state, lease_until, created_at, conversation_id
 `
 
 type ClaimExpiredAvatarParams struct {
@@ -21,9 +21,9 @@ type ClaimExpiredAvatarParams struct {
 	NowMs sql.NullInt64
 }
 
-func (q *Queries) ClaimExpiredAvatar(ctx context.Context, arg ClaimExpiredAvatarParams) (UserAvatar, error) {
+func (q *Queries) ClaimExpiredAvatar(ctx context.Context, arg ClaimExpiredAvatarParams) (Avatar, error) {
 	row := q.db.QueryRowContext(ctx, claimExpiredAvatar, arg.Until, arg.NowMs)
-	var i UserAvatar
+	var i Avatar
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
@@ -34,18 +34,19 @@ func (q *Queries) ClaimExpiredAvatar(ctx context.Context, arg ClaimExpiredAvatar
 		&i.State,
 		&i.LeaseUntil,
 		&i.CreatedAt,
+		&i.ConversationID,
 	)
 	return i, err
 }
 
 const currentAvatar = `-- name: CurrentAvatar :one
-SELECT a.id, a.user_id, a.storage_config_id, a.provider, a.object_ref, a.byte_size, a.state, a.lease_until, a.created_at FROM user_avatar a JOIN chat_user u ON u.id=a.user_id
-WHERE a.user_id=? AND a.state='current' AND u.status='active'
+SELECT a.id, a.user_id, a.storage_config_id, a.provider, a.object_ref, a.byte_size, a.state, a.lease_until, a.created_at, a.conversation_id FROM avatar a JOIN chat_user u ON u.id=a.user_id
+WHERE a.user_id=? AND a.conversation_id IS NULL AND a.state='current' AND u.status='active'
 `
 
-func (q *Queries) CurrentAvatar(ctx context.Context, userID int64) (UserAvatar, error) {
+func (q *Queries) CurrentAvatar(ctx context.Context, userID int64) (Avatar, error) {
 	row := q.db.QueryRowContext(ctx, currentAvatar, userID)
-	var i UserAvatar
+	var i Avatar
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
@@ -56,12 +57,42 @@ func (q *Queries) CurrentAvatar(ctx context.Context, userID int64) (UserAvatar, 
 		&i.State,
 		&i.LeaseUntil,
 		&i.CreatedAt,
+		&i.ConversationID,
+	)
+	return i, err
+}
+
+const currentGroupAvatar = `-- name: CurrentGroupAvatar :one
+SELECT a.id, a.user_id, a.storage_config_id, a.provider, a.object_ref, a.byte_size, a.state, a.lease_until, a.created_at, a.conversation_id FROM avatar a JOIN conversation c ON c.id=a.conversation_id
+JOIN conversation_member m ON m.conversation_id=c.id
+WHERE c.id=? AND c.kind='group' AND c.dissolved_at IS NULL AND m.user_id=? AND m.active=1 AND a.state='current'
+`
+
+type CurrentGroupAvatarParams struct {
+	ID     int64
+	UserID int64
+}
+
+func (q *Queries) CurrentGroupAvatar(ctx context.Context, arg CurrentGroupAvatarParams) (Avatar, error) {
+	row := q.db.QueryRowContext(ctx, currentGroupAvatar, arg.ID, arg.UserID)
+	var i Avatar
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.StorageConfigID,
+		&i.Provider,
+		&i.ObjectRef,
+		&i.ByteSize,
+		&i.State,
+		&i.LeaseUntil,
+		&i.CreatedAt,
+		&i.ConversationID,
 	)
 	return i, err
 }
 
 const deleteAvatarRecord = `-- name: DeleteAvatarRecord :exec
-DELETE FROM user_avatar WHERE id=? AND state='deleting'
+DELETE FROM avatar WHERE id=? AND state='deleting'
 `
 
 func (q *Queries) DeleteAvatarRecord(ctx context.Context, id int64) error {
@@ -70,18 +101,24 @@ func (q *Queries) DeleteAvatarRecord(ctx context.Context, id int64) error {
 }
 
 const publishAvatar = `-- name: PublishAvatar :execrows
-UPDATE user_avatar SET state='current',object_ref=?,lease_until=NULL
-WHERE id=? AND user_id=? AND state='uploading'
+UPDATE avatar SET state='current',object_ref=?,lease_until=NULL
+WHERE id=? AND user_id=? AND conversation_id IS ? AND state='uploading'
 `
 
 type PublishAvatarParams struct {
-	ObjectRef string
-	ID        int64
-	UserID    int64
+	ObjectRef      string
+	ID             int64
+	UserID         int64
+	ConversationID sql.NullInt64
 }
 
 func (q *Queries) PublishAvatar(ctx context.Context, arg PublishAvatarParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, publishAvatar, arg.ObjectRef, arg.ID, arg.UserID)
+	result, err := q.db.ExecContext(ctx, publishAvatar,
+		arg.ObjectRef,
+		arg.ID,
+		arg.UserID,
+		arg.ConversationID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -89,7 +126,8 @@ func (q *Queries) PublishAvatar(ctx context.Context, arg PublishAvatarParams) (i
 }
 
 const retireAvatar = `-- name: RetireAvatar :execrows
-UPDATE user_avatar SET state='deleting',lease_until=0 WHERE user_id=? AND state='current'
+UPDATE avatar SET state='deleting',lease_until=0
+WHERE user_id=? AND conversation_id IS NULL AND state='current'
 `
 
 func (q *Queries) RetireAvatar(ctx context.Context, userID int64) (int64, error) {
@@ -100,13 +138,26 @@ func (q *Queries) RetireAvatar(ctx context.Context, userID int64) (int64, error)
 	return result.RowsAffected()
 }
 
+const retireGroupAvatar = `-- name: RetireGroupAvatar :execrows
+UPDATE avatar SET state='deleting',lease_until=0 WHERE conversation_id=? AND state='current'
+`
+
+func (q *Queries) RetireGroupAvatar(ctx context.Context, conversationID sql.NullInt64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retireGroupAvatar, conversationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const startAvatar = `-- name: StartAvatar :one
-INSERT INTO user_avatar(user_id,storage_config_id,provider,object_ref,byte_size,state,lease_until,created_at)
-VALUES (?,?,?,?,?,'uploading',?,?) RETURNING id
+INSERT INTO avatar(user_id,conversation_id,storage_config_id,provider,object_ref,byte_size,state,lease_until,created_at)
+VALUES (?,?,?,?,?,?,'uploading',?,?) RETURNING id
 `
 
 type StartAvatarParams struct {
 	UserID          int64
+	ConversationID  sql.NullInt64
 	StorageConfigID string
 	Provider        string
 	ObjectRef       string
@@ -118,6 +169,7 @@ type StartAvatarParams struct {
 func (q *Queries) StartAvatar(ctx context.Context, arg StartAvatarParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, startAvatar,
 		arg.UserID,
+		arg.ConversationID,
 		arg.StorageConfigID,
 		arg.Provider,
 		arg.ObjectRef,

@@ -161,7 +161,7 @@ func (s *Service) Upload(ctx context.Context, stores *storage.Stores, uid, cid i
 	}
 	target := stores.Default
 	var a query.Attachment
-	key := target.NewKey(in.MediaType)
+	var key string
 	lease := present(uuid.NewString())
 	err := s.db.Write(ctx, func(q *query.Queries) error {
 		if err := verifyMember(ctx, q, uid, cid, in.Membership); err != nil {
@@ -186,6 +186,10 @@ func (s *Service) Upload(ctx context.Context, stores *storage.Stores, uid, cid i
 			return ErrQuota
 		}
 		now := time.Now()
+		key, err = stores.AttachmentKey(in.MediaType, uid, cid, now)
+		if err != nil {
+			return err
+		}
 		ref, _ := json.Marshal(storage.Ref{Key: key})
 		a, err = q.StartUpload(ctx, query.StartUploadParams{
 			UploaderID: uid, ConversationID: cid, MembershipID: in.Membership, ClientUploadID: in.ClientID,

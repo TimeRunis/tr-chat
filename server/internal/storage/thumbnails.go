@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 var ErrNoThumbnail = errors.New("thumbnail unavailable")
@@ -43,16 +41,6 @@ var formats = map[string]struct{ suffix, demuxer string }{
 	"video/quicktime": {".mov", "mov"},
 	"video/webm":      {".webm", "matroska"},
 	"video/avi":       {".avi", "avi"},
-}
-
-// SharePoint uses the extension to select native preview handlers. Keep
-// the same generated key for initial registration, upload and cleanup.
-func (t Target) NewKey(mediaType string) string {
-	key := uuid.NewString()
-	if t.Kind == "sharepoint" {
-		key += formats[mediaType].suffix
-	}
-	return key
 }
 
 // A storage driver may implement thumbnails without exposing original content.

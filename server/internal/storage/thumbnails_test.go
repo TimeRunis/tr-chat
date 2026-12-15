@@ -44,7 +44,7 @@ func TestSharePointNativeThumbnail(t *testing.T) {
 	data := previewPNG(t)
 	// No locally configured executable. Native results must be returned unchanged.
 	s := thumbnailStores(t, thumbnailOptions())
-	key := (Target{Kind: "sharepoint"}).NewKey("video/mp4")
+	key := uuid.NewString() + ".mp4"
 	if !strings.HasSuffix(key, ".mp4") || !validGraphKey(key) || validKey(key) || validGraphKey(key+".mp4") || validGraphKey("../"+key) || validGraphKey(uuid.NewString()+".exe") {
 		t.Fatal("unexpected object key", key)
 	}
@@ -163,6 +163,7 @@ func TestThumbnailSettings(t *testing.T) {
 	settings := Config{
 		Default: "disk", MaxBytes: 1000, UserQuotaBytes: 2000, ReadyTTL: "1h", Timeout: "1m", MaxTransfers: 2,
 		Avatars:  AvatarConfig{MaxBytes: 1000, MaxPixels: 1000000, MaxEdge: 120, MaxConcurrent: 1},
+		Paths:    PathConfig{GroupAvatar: "group-avatars/{conversationId}", TimeZone: "UTC", Avatar: "avatars", Image: "images", Video: "videos", File: "files"},
 		Backends: map[string]Backend{"disk": {Type: "local", Directory: "files"}}, Thumbnails: cfg,
 	}
 	s, err := New(settings, t.TempDir())

@@ -14,6 +14,7 @@
 | maxTransfers | 4 | 单实例上传、下载、头像、缩略图和清理共享的并发上限 |
 | timeout | 10m | 单次传输超时，1 秒至 24 小时 |
 | readyTTL | 24h | 上传后可发送的时间。已发送的附件不受这个期限约束 |
+| paths | 见下文 | 可选。分别设置个人头像、群头像、图片、视频和普通文件的目录模板及时区 |
 | thumbnails | 见下文 | 可选。默认允许获取 SharePoint 原生预览，本地生成需要手动配置 FFmpeg |
 | avatars | 见下文 | 可选。控制头像输入大小、像素总量、输出边长及并发 |
 | backends.disk.directory | attachments | 相对路径从数据目录计算。默认存入 `bin/data/attachments`，也可指定绝对路径 |
@@ -22,11 +23,57 @@
 
 切换默认位置时保留原来的后端名称和配置。历史文件按原配置读取，修改目录、租户、文档库或目标文件夹时请新增一个后端名称。切换不会搬迁已有文件。凭证可独立轮换。后端不可用时返回错误，不会自动把相同文件写入另一处。
 
+### 上传目录模板
+
+在 `config.json` 的 `files` 下添加 `paths`。下面是 `files.paths` 的默认值，可以只填写需要修改的字段。修改后重启服务，设置仅影响新上传。旧对象继续按数据库记录的位置读取和清理，无需移动文件。
+
+```json
+{
+  "timeZone": "Asia/Shanghai",
+  "avatar": "avatars",
+  "groupAvatar": "group-avatars/{conversationId}",
+  "image": "images/{year}/{month}/{day}",
+  "video": "videos/{year}/{month}/{day}",
+  "file": "files"
+}
+```
+
+| 变量 | 含义 | 示例 |
+| --- | --- | --- |
+| `{year}`、`{month}`、`{day}` | 四位年、两位月、两位日 | `2026`、`12`、`05` |
+| `{date}` | 年月日，格式为 YYYY-MM-DD | `2026-12-05` |
+| `{hour}`、`{minute}`、`{second}` | 24 小时制时分秒，各两位 | `08`、`03`、`04` |
+| `{category}` | 服务端判定的类别 | `avatar`、`groupAvatar`、`image`、`video` 或 `file` |
+| `{userId}` | 上传人 ID，群头像取实际操作人的 ID | `18` |
+| `{conversationId}` | 会话 ID，群头像取群 ID。个人头像不能使用此变量 | `7` |
+
+例如，把 `image` 改成 `会话/{conversationId}/{category}/{date}/{userId}`，用户 18 在会话 7 上传的图片就会存入 `会话/7/image/2026-12-05/18/`。附件按实际内容识别类型。日期按服务端首次登记上传的时间计算，`timeZone` 可用 IANA 时区名、`UTC` 或服务器本地时区 `Local`。同一附件编号重试时保留原位置。
+
+- 本地目录相对于 `backends.<名称>.directory`。SharePoint 目录相对于 `folderId` 指定的文件夹，未指定时从文档库根目录开始。两者都会自动创建缺失的子目录。遇到同名文件时上传失败。
+- 模板只控制子目录。服务端用 UUID 作为文件名，并为 SharePoint 可识别的媒体附加扩展名。原始文件名不参与目录计算。
+- 使用 `/` 分层，支持中文和目录名中间的空格。最多 16 层，展开后最多 200 个 UTF-8 字节。启动时按最长数字 ID 检查。禁止空层、前后空白、绝对路径、反斜线、`.`、`..`、结尾的点、控制字符、Windows 设备名和 `: * ? " < > | % #`。时区错误或出现未知变量时启动报错。
+
 ### 个人头像
 
 登录后调用 `PUT /api/v1/users/me/avatar`，表单仅含一个 `file` 文件。首次上传和替换共用此接口。浏览器使用同源 Cookie 时，写请求需带 `X-CSRF-Token`。读取、修改和删除端点见[用户资料接口](README.md#个人头像与在线状态)。
 
-头像支持 JPEG、PNG 和静态 WebP。服务端校验文件内容和像素数，居中裁剪为正方形，超过目标边长时缩小，统一保存 PNG 并丢弃原始元数据。客户端在上传前完成方向校正。头像处理独立于附件缩略图，不需要 FFmpeg。
+成功时返回资料中的 `avatarUrl`，例如 `/api/v1/users/18/avatar?v=42`。登录后使用此相对地址取得 `image/png`。
+
+### 群头像
+
+群主和管理员都能上传、更换和删除群头像。群内所有当前成员均可查看。以下路径相对 `/api/v1`，写请求使用操作人本次入群的 `membershipId`。浏览器使用同源 Cookie 时，写请求还须带 `X-CSRF-Token`。
+
+| 方法与路径 | 请求及响应 |
+| --- | --- |
+| PUT `/conversations/{id}/avatar` | multipart/form-data 包含 `file` 和 `membershipId`。返回群摘要，其中 `avatarUrl` 形如 `/api/v1/conversations/7/avatar?v=43` |
+| GET `/conversations/{id}/avatar?v=43` | 携带登录凭证读取 PNG。省略 `v` 时返回当前版本 |
+| DELETE `/conversations/{id}/avatar?membershipId=...` | 移除群头像，返回省略 `avatarUrl` 的群摘要。可重复删除 |
+
+普通成员修改时返回 403 / GROUP_FORBIDDEN。上传期间若管理员被撤权，服务端拒绝发布，保留原头像。无头像、请求旧版本、尚未同意入群、已退群或群已解散时，读取返回 404。群头像变更触发 `conversation.changed`，客户端刷新群摘要即可。修改不会产生聊天消息或增加未读数。
+
+### 头像处理与配额
+
+两类头像共用 `files.avatars` 配置，支持 JPEG、PNG 和静态 WebP。服务端校验文件内容和像素数，居中裁剪为正方形，超过目标边长时缩小，统一保存 PNG 并丢弃原始元数据。客户端在上传前完成方向校正。头像处理独立于附件缩略图，不需要 FFmpeg。
 
 | files.avatars 配置字段 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -35,7 +82,7 @@
 | maxEdge | 512 | 输出边长上限，允许 1 至 1024 像素，小图不放大 |
 | maxConcurrent | 2 | 同时解码和转换的头像数，允许 1 至 16 |
 
-成功时返回资料中的 `avatarUrl`，例如 `/api/v1/users/18/avatar?v=42`。登录后使用此相对地址取得 `image/png`。更换头像后旧版本地址失效，删除后省略头像字段。头像使用当前默认存储，不会进入群文件。切换存储时需保留旧配置。
+更换头像后旧版本地址失效，删除后省略头像字段。头像使用当前默认存储，按处理后的大小计入上传人配额，不进入群文件。群解散时自动回收群头像。切换存储时需保留旧配置。
 
 头像替换期间会同时占用新旧两份对象的配额。上传失败时原头像保持可读。旧对象和过期上传由后台任务回收。文件或像素数超限返回 413 / FILE_TOO_LARGE，用户配额不足返回 413 / FILE_QUOTA，格式错误或图片损坏返回 415 / FILE_TYPE_REJECTED，处理繁忙或存储不可用返回 503。
 

@@ -70,6 +70,27 @@ func TestThumbnailDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestPathDefaultsAndOverrides(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, raw := range []string{`{"files":{}}`, `{"files":{"paths":{"image":"图片/{date}/{conversationId}"}}}`} {
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := readConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := cfg.Files.Paths
+		want := "images/{year}/{month}/{day}"
+		if strings.Contains(raw, "图片") {
+			want = "图片/{date}/{conversationId}"
+		}
+		if p.TimeZone != "Asia/Shanghai" || p.Avatar != "avatars" || p.GroupAvatar != "group-avatars/{conversationId}" || p.Video != "videos/{year}/{month}/{day}" || p.File != "files" || p.Image != want {
+			t.Fatal(p)
+		}
+	}
+}
+
 func TestAvatarDefaultsAndOverrides(t *testing.T) {
 	base, err := readConfig("config.example.json")
 	if err != nil {
@@ -166,6 +187,8 @@ func TestInvalidConfigFailsBeforeOpeningDB(t *testing.T) {
 	for _, edit := range [][2]string{
 		{"8080", "65536"}, {"8080", "invalid"}, {`"data"`, `""`}, {`"invite"`, `"unknown"`},
 		{`"uses": 1`, `"uses": 0`}, {"168h", "0s"}, {"dataDir", "dataDirTypo"}, {"}", "} {}"},
+		{"Asia/Shanghai", "Invalid/Zone"}, {"group-avatars/{conversationId}", "../avatars"},
+		{"images/{year}", "images/{unknown}"},
 	} {
 		data := strings.Replace(string(configTemplate), edit[0], edit[1], 1)
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {

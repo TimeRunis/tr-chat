@@ -4,7 +4,7 @@ SELECT * FROM attachment WHERE uploader_id=? AND client_upload_id=?;
 -- name: StorageUsage :one
 SELECT CAST(
     coalesce((SELECT sum(a.byte_size) FROM attachment a WHERE a.uploader_id=sqlc.arg(uid) AND a.state!='deleted'),0)
-  + coalesce((SELECT sum(v.byte_size) FROM user_avatar v WHERE v.user_id=sqlc.arg(uid)),0)
+  + coalesce((SELECT sum(v.byte_size) FROM avatar v WHERE v.user_id=sqlc.arg(uid)),0)
   AS INTEGER);
 
 -- name: StartUpload :one

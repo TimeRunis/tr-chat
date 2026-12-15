@@ -23,6 +23,25 @@ func (failedUpload) Put(context.Context, string, io.ReaderAt, int64) (storage.Re
 	return storage.Ref{}, errors.New("storage unavailable")
 }
 
+func avatarFixture(t *testing.T, dir string) (*storage.Stores, *bytes.Buffer) {
+	t.Helper()
+	cfg := storage.Config{
+		Default: "local", MaxBytes: 65536, UserQuotaBytes: 65536, MaxTransfers: 2, Timeout: "1m", ReadyTTL: "1h",
+		Avatars:  storage.AvatarConfig{MaxBytes: 4096, MaxEdge: 64, MaxPixels: 4096, MaxConcurrent: 1},
+		Paths:    storage.PathConfig{GroupAvatar: "group-avatars/{conversationId}", TimeZone: "UTC", Avatar: "avatars/{userId}", Image: "images", Video: "videos", File: "files"},
+		Backends: map[string]storage.Backend{"local": {Type: "local", Directory: "disk"}},
+	}
+	stores, err := storage.New(cfg, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input bytes.Buffer
+	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatal(err)
+	}
+	return stores, &input
+}
+
 func TestAvatarPublicationAndCleanup(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -33,15 +52,7 @@ func TestAvatarPublicationAndCleanup(t *testing.T) {
 	}
 	defer db.Close()
 	svc := New(db)
-	cfg := storage.Config{
-		Default: "local", MaxBytes: 65536, UserQuotaBytes: 65536, MaxTransfers: 2, Timeout: "1m", ReadyTTL: "1h",
-		Avatars:  storage.AvatarConfig{MaxBytes: 4096, MaxEdge: 64, MaxPixels: 4096, MaxConcurrent: 1},
-		Backends: map[string]storage.Backend{"local": {Type: "local", Directory: "disk"}},
-	}
-	stores, err := storage.New(cfg, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stores, input := avatarFixture(t, dir)
 	password := uuid.NewString()
 	uid, err := svc.CreateUser(ctx, "alice", "Alice", password)
 	if err != nil {
@@ -56,10 +67,6 @@ func TestAvatarPublicationAndCleanup(t *testing.T) {
 		return s
 	}
 	original := login()
-	var input bytes.Buffer
-	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 64, 64))); err != nil {
-		t.Fatal(err)
-	}
 	upload := func(s Session) (User, error) {
 		return svc.UploadAvatar(ctx, stores, s, bytes.NewReader(input.Bytes()), int64(input.Len()))
 	}
@@ -106,11 +113,83 @@ func TestAvatarPublicationAndCleanup(t *testing.T) {
 	if more, err := svc.cleanAvatar(ctx, stores); more || err != nil {
 		t.Fatal("cleanup claimed an unexpired upload", err)
 	}
-	if objects, err := os.ReadDir(filepath.Join(dir, "disk")); err != nil || len(objects) != 1 {
+	if objects, err := os.ReadDir(filepath.Join(dir, "disk", "avatars", "1")); err != nil || len(objects) != 1 || objects[0].IsDir() {
 		t.Fatal(objects, err)
 	}
 	stores.Quota = 1
 	if _, err := upload(replacement); !errors.Is(err, ErrQuota) {
 		t.Fatal("avatar quota", err)
+	}
+}
+
+func TestDemotedAdminCannotPublishGroupAvatar(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	db, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := New(db)
+	stores, input := avatarFixture(t, dir)
+	login := func(name string) Session {
+		t.Helper()
+		password := uuid.NewString()
+		if _, err := svc.CreateUser(ctx, name, name, password); err != nil {
+			t.Fatal(err)
+		}
+		session, err := svc.Login(ctx, name, password, Device{Type: "mobile", Name: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	owner, admin := login("owner"), login("admin")
+	group, err := svc.CreateGroup(ctx, owner.ID, uuid.NewString(), "test", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv, err := svc.InviteMember(ctx, owner.ID, group.ID, admin.ID, group.Membership)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, err := svc.DecideInvitation(ctx, admin.ID, inv.ID, "accept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setRole := func(role string) error {
+		_, err := svc.SetRole(ctx, owner.ID, group.ID, admin.ID, group.Membership, role)
+		return err
+	}
+	if err := setRole(Admin); err != nil {
+		t.Fatal(err)
+	}
+	upload := func(session Session, membership string) (Summary, error) {
+		return svc.UploadGroupAvatar(ctx, stores, session, group.ID, membership, bytes.NewReader(input.Bytes()), int64(input.Len()))
+	}
+	first, err := upload(owner, group.Membership)
+	if err != nil || first.AvatarURL == "" {
+		t.Fatal(first, err)
+	}
+	paused := &pausedStorage{stores.Default.Driver, make(chan struct{}), make(chan struct{})}
+	stores.Default.Driver = paused
+	done := make(chan error, 1)
+	go func() { _, err := upload(admin, joined.Membership); done <- err }()
+	select {
+	case <-paused.started:
+	case err := <-done:
+		t.Fatal("upload did not reach the storage backend", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	err = setRole(Member)
+	close(paused.proceed)
+	if uploadErr := <-done; err != nil || !errors.Is(uploadErr, ErrForbidden) {
+		t.Fatal("demotion and publication", err, uploadErr)
+	}
+	current, err := svc.summary(ctx, owner.ID, group.ID)
+	if err != nil || current.AvatarURL != first.AvatarURL {
+		t.Fatal("group avatar changed after demotion", current, err)
 	}
 }

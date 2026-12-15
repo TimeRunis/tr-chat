@@ -415,7 +415,7 @@ func (q *Queries) StartUpload(ctx context.Context, arg StartUploadParams) (Attac
 const storageUsage = `-- name: StorageUsage :one
 SELECT CAST(
     coalesce((SELECT sum(a.byte_size) FROM attachment a WHERE a.uploader_id=?1 AND a.state!='deleted'),0)
-  + coalesce((SELECT sum(v.byte_size) FROM user_avatar v WHERE v.user_id=?1),0)
+  + coalesce((SELECT sum(v.byte_size) FROM avatar v WHERE v.user_id=?1),0)
   AS INTEGER)
 `
 

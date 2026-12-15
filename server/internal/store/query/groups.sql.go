@@ -129,7 +129,7 @@ func (q *Queries) GroupActor(ctx context.Context, arg GroupActorParams) (GroupAc
 const groupMember = `-- name: GroupMember :one
 SELECT m.user_id,m.role,m.membership_id,u.display_name,a.id AS avatar_id
 FROM conversation_member m JOIN chat_user u ON u.id=m.user_id
-LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+LEFT JOIN avatar a ON a.user_id=u.id AND a.state='current' AND a.conversation_id IS NULL
 WHERE m.conversation_id=? AND m.user_id=? AND m.active=1
 `
 
@@ -162,7 +162,7 @@ func (q *Queries) GroupMember(ctx context.Context, arg GroupMemberParams) (Group
 const groupRoster = `-- name: GroupRoster :many
 SELECT m.user_id,m.role,m.membership_id,u.display_name,a.id AS avatar_id
 FROM conversation_member m JOIN chat_user u ON u.id=m.user_id
-LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+LEFT JOIN avatar a ON a.user_id=u.id AND a.state='current' AND a.conversation_id IS NULL
 WHERE m.conversation_id=?1 AND m.active=1
 AND EXISTS (
     SELECT 1 FROM conversation_member viewer JOIN conversation c ON c.id=viewer.conversation_id

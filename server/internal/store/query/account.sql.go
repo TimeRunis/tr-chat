@@ -53,7 +53,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (int64, 
 
 const credentials = `-- name: Credentials :one
 SELECT u.id,u.display_name,u.password_hash,a.id AS avatar_id
-FROM chat_user u LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+FROM chat_user u LEFT JOIN avatar a ON a.user_id=u.id AND a.state='current' AND a.conversation_id IS NULL
 WHERE u.account_key=? AND u.status='active'
 `
 
@@ -79,7 +79,7 @@ func (q *Queries) Credentials(ctx context.Context, accountKey string) (Credentia
 const currentSession = `-- name: CurrentSession :one
 SELECT s.id,s.user_id,u.display_name,s.expires_at,s.device_type,s.client_version,a.id AS avatar_id
 FROM device_session s JOIN chat_user u ON u.id=s.user_id
-LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+LEFT JOIN avatar a ON a.user_id=u.id AND a.state='current' AND a.conversation_id IS NULL
 WHERE s.token_digest=? AND s.revoked_at IS NULL AND s.expires_at>? AND u.status='active'
 `
 
@@ -205,7 +205,7 @@ func (q *Queries) PresencePeers(ctx context.Context, userID int64) ([]int64, err
 
 const profile = `-- name: Profile :one
 SELECT u.id,u.display_name,a.id AS avatar_id
-FROM chat_user u LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+FROM chat_user u LEFT JOIN avatar a ON a.user_id=u.id AND a.state='current' AND a.conversation_id IS NULL
 WHERE u.id=? AND u.status='active'
 `
 
@@ -286,7 +286,7 @@ func (q *Queries) SharedConversation(ctx context.Context, arg SharedConversation
 
 const userByAccount = `-- name: UserByAccount :one
 SELECT u.id,u.display_name,a.id AS avatar_id
-FROM chat_user u LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+FROM chat_user u LEFT JOIN avatar a ON a.user_id=u.id AND a.state='current' AND a.conversation_id IS NULL
 WHERE u.account_key=? AND u.status='active'
 `
 

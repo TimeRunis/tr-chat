@@ -9,7 +9,7 @@ SELECT id FROM conversation_invitation WHERE conversation_id=? AND invitee_id=? 
 SELECT i.id,i.conversation_id,c.kind,c.title,i.inviter_id,u.display_name,i.created_at,a.id AS avatar_id
 FROM conversation_invitation i JOIN conversation c ON i.conversation_id=c.id
 JOIN chat_user u ON u.id=i.inviter_id
-LEFT JOIN user_avatar a ON a.user_id=u.id AND a.state='current'
+LEFT JOIN avatar a ON a.user_id=u.id AND a.state='current' AND a.conversation_id IS NULL
 WHERE i.invitee_id=? AND i.state='pending' AND c.dissolved_at IS NULL AND i.id>?
 ORDER BY i.id LIMIT ?;
 

@@ -190,6 +190,7 @@ type groupAction int
 
 const (
 	renameGroup groupAction = iota
+	setGroupAvatar
 	inviteMember
 	removeMember
 	leaveGroup
@@ -198,37 +199,38 @@ const (
 	dissolveGroup
 )
 
+func authorizedActor(ctx context.Context, q *query.Queries, uid, cid int64, membership string, action groupAction) (query.GroupActorRow, error) {
+	if cid < 1 || !validUUID(membership) {
+		return query.GroupActorRow{}, ErrInvalid
+	}
+	actor, err := q.GroupActor(ctx, query.GroupActorParams{ConversationID: cid, UserID: uid})
+	if errors.Is(err, sql.ErrNoRows) || err == nil && actor.MembershipID != membership {
+		return actor, ErrMember
+	}
+	if err != nil {
+		return actor, err
+	}
+	var allowed bool
+	switch action {
+	case setRole, setHistoryPolicy, dissolveGroup:
+		allowed = actor.Role == Owner
+	case renameGroup, setGroupAvatar, inviteMember, removeMember:
+		allowed = actor.Role == Owner || actor.Role == Admin
+	case leaveGroup:
+		allowed = actor.Role != Owner
+	}
+	if !allowed {
+		return actor, ErrForbidden
+	}
+	return actor, nil
+}
+
 func (s *Service) editGroup(ctx context.Context, uid, cid int64, membership string, action groupAction,
 	edit func(*query.Queries, query.GroupActorRow) error) error {
-	if cid < 1 || !validUUID(membership) {
-		return ErrInvalid
-	}
 	err := s.db.Write(ctx, func(q *query.Queries) error {
-		actor, err := q.GroupActor(ctx, query.GroupActorParams{ConversationID: cid, UserID: uid})
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrMember
-		}
+		actor, err := authorizedActor(ctx, q, uid, cid, membership, action)
 		if err != nil {
 			return err
-		}
-		if actor.MembershipID != membership {
-			return ErrMember
-		}
-		switch action {
-		case setRole, setHistoryPolicy, dissolveGroup:
-			if actor.Role != Owner {
-				return ErrForbidden
-			}
-		case renameGroup, inviteMember, removeMember:
-			if actor.Role != Owner && actor.Role != Admin {
-				return ErrForbidden
-			}
-		case leaveGroup:
-			if actor.Role == Owner {
-				return ErrForbidden
-			}
-		default:
-			return ErrForbidden
 		}
 		return edit(q, actor)
 	})
@@ -352,6 +354,9 @@ func (s *Service) Dissolve(ctx context.Context, uid, cid int64, membership strin
 			return err
 		}
 		if err := cancelInvitations(ctx, q, cid, 0); err != nil {
+			return err
+		}
+		if _, err := q.RetireGroupAvatar(ctx, sql.NullInt64{Int64: cid, Valid: true}); err != nil {
 			return err
 		}
 		return q.DeactivateGroup(ctx, cid)

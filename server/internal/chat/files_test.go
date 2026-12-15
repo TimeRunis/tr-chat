@@ -41,7 +41,12 @@ func TestCleanupAndMembershipChangeDuringUpload(t *testing.T) {
 	}
 	defer db.Close()
 	s := New(db)
-	stores, err := storage.New(storage.Config{Default: "local", MaxBytes: 100, UserQuotaBytes: 200, ReadyTTL: "1h", Timeout: "1m", MaxTransfers: 2, Avatars: storage.AvatarConfig{MaxBytes: 100, MaxPixels: 1000, MaxEdge: 32, MaxConcurrent: 1}, Backends: map[string]storage.Backend{"local": {Type: "local", Directory: "disk"}}}, dir)
+	stores, err := storage.New(storage.Config{
+		Default: "local", MaxBytes: 100, UserQuotaBytes: 200, ReadyTTL: "1h", Timeout: "1m", MaxTransfers: 2,
+		Avatars:  storage.AvatarConfig{MaxBytes: 100, MaxPixels: 1000, MaxEdge: 32, MaxConcurrent: 1},
+		Paths:    storage.PathConfig{GroupAvatar: "group-avatars/{conversationId}", TimeZone: "UTC", Avatar: "avatars", Image: "images", Video: "videos", File: "files/{conversationId}"},
+		Backends: map[string]storage.Backend{"local": {Type: "local", Directory: "disk"}},
+	}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +111,7 @@ func TestCleanupAndMembershipChangeDuringUpload(t *testing.T) {
 	if more, err := s.cleanOne(ctx, stores); err != nil || !more {
 		t.Fatal(more, err)
 	}
-	if files, err := os.ReadDir(filepath.Join(dir, "disk")); err != nil || len(files) != 0 {
+	if files, err := os.ReadDir(filepath.Join(dir, "disk", "files", strconv.FormatInt(group.ID, 10))); err != nil || len(files) != 0 {
 		t.Fatal("leaked files", files, err)
 	}
 }

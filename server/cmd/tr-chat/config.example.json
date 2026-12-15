@@ -13,6 +13,14 @@
     "maxTransfers": 4,
     "timeout": "10m",
     "readyTTL": "24h",
+    "paths": {
+      "timeZone": "Asia/Shanghai",
+      "avatar": "avatars",
+      "groupAvatar": "group-avatars/{conversationId}",
+      "image": "images/{year}/{month}/{day}",
+      "video": "videos/{year}/{month}/{day}",
+      "file": "files"
+    },
     "avatars": {
       "maxBytes": 5242880,
       "maxPixels": 16000000,

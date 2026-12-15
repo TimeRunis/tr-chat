@@ -19,8 +19,18 @@ const myAvatar = "/api/v1/users/me/avatar"
 
 func (f *fixture) sendAvatar(t *testing.T, token string, data []byte, want int) object {
 	t.Helper()
+	return f.putAvatar(t, token, myAvatar, "", data, want)
+}
+
+func (f *fixture) putAvatar(t *testing.T, token, path, membership string, data []byte, want int) object {
+	t.Helper()
 	var form bytes.Buffer
 	writer := multipart.NewWriter(&form)
+	if membership != "" {
+		if err := writer.WriteField("membershipId", membership); err != nil {
+			t.Fatal(err)
+		}
+	}
 	part, err := writer.CreateFormFile("file", "test.png")
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +41,7 @@ func (f *fixture) sendAvatar(t *testing.T, token string, data []byte, want int) 
 	if err = writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), "PUT", f.srv.URL+myAvatar, &form)
+	req, err := http.NewRequestWithContext(t.Context(), "PUT", f.srv.URL+path, &form)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +79,84 @@ func (f *fixture) readAvatar(t *testing.T, token, path string, side int) image.I
 		t.Fatal("unexpected avatar", res.Status, err)
 	}
 	return data
+}
+
+func TestGroupAvatarLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	f := withStorage(t, dir, "disk")
+	_, owner := f.user(t, "owner")
+	aid, admin := f.user(t, "admin")
+	uid, member := f.user(t, "member")
+	group := f.request(t, "POST", conversations, owner, object{"kind": "group", "clientRequestId": uuid.NewString(), "title": "group", "memberIds": []string{aid, uid}}, 200)
+	cid := group["conversationId"].(string)
+	base := conversations + "/" + cid
+	endpoint := base + "/avatar"
+	oid := group["membershipId"].(string)
+	var src bytes.Buffer
+	if err := png.Encode(&src, image.NewGray(image.Rect(0, 0, 64, 48))); err != nil {
+		t.Fatal(err)
+	}
+	personal := f.sendAvatar(t, owner, src.Bytes(), 200)["avatarUrl"].(string)
+	f.request(t, "GET", endpoint, owner, nil, 404)
+	f.putAvatar(t, owner, endpoint, "", src.Bytes(), 400)
+	initial := f.putAvatar(t, owner, endpoint, oid, src.Bytes(), 200)["avatarUrl"].(string)
+	if !strings.HasPrefix(initial, endpoint+"?v=") {
+		t.Fatal(initial)
+	}
+	f.request(t, "GET", initial, member, nil, 404)
+	f.request(t, "GET", initial, "", nil, 401)
+	mid := f.decide(t, member, f.pending(t, member), "accept", 200)["membershipId"].(string)
+	adminMid := f.decide(t, admin, f.pending(t, admin), "accept", 200)["membershipId"].(string)
+	f.readAvatar(t, member, initial, 48)
+	f.putAvatar(t, member, endpoint, mid, src.Bytes(), 403)
+	f.request(t, "DELETE", endpoint+"?membershipId="+mid, member, nil, 403)
+	f.putAvatar(t, owner, endpoint, mid, src.Bytes(), 403)
+	f.putAvatar(t, admin, endpoint, adminMid, src.Bytes(), 403)
+	role := func(value string) {
+		f.request(t, "PUT", base+"/members/"+aid+"/role", owner, object{"membershipId": oid, "role": value}, 200)
+	}
+	role("admin")
+	f.putAvatar(t, admin, endpoint, adminMid, []byte("broken"), 415)
+	f.readAvatar(t, admin, initial, 48)
+	watch := f.socket(t, member)
+	settings := f.putAvatar(t, admin, endpoint, adminMid, src.Bytes(), 200)
+	if settings["latestSeq"] != "0" || settings["role"] != "admin" {
+		t.Fatal(settings)
+	}
+	next := settings["avatarUrl"].(string)
+	if change := read(t, watch, "conversation.changed"); change["conversationId"] != cid || change["active"] != true {
+		t.Fatal(change)
+	}
+	f.request(t, "GET", initial, member, nil, 404)
+	f.readAvatar(t, member, next, 48)
+	f.readAvatar(t, owner, personal, 48)
+	f.request(t, "GET", "/api/v1/users/"+aid+"/avatar", member, nil, 404)
+	checkSequences(t, f.request(t, "GET", base+"/files", owner, nil, 200))
+	f.close()
+	f = withStorage(t, dir, "next")
+	f.readAvatar(t, member, next, 48)
+	check := func(want any) {
+		t.Helper()
+		for _, p := range []string{conversations, "/api/v1/sync/conversations"} {
+			item := f.request(t, "GET", p, member, nil, 200)["items"].([]any)[0].(object)
+			if item["avatarUrl"] != want || item["unreadCount"] != "0" {
+				t.Fatal(item)
+			}
+		}
+	}
+	check(next)
+	role("member")
+	f.request(t, "DELETE", endpoint+"?membershipId="+adminMid, admin, nil, 403)
+	role("admin")
+	f.request(t, "DELETE", endpoint+"?membershipId="+adminMid, admin, nil, 200)
+	check(nil)
+	f.request(t, "GET", next, owner, nil, 404)
+	final := f.putAvatar(t, admin, endpoint, adminMid, src.Bytes(), 200)["avatarUrl"].(string)
+	f.request(t, "POST", base+"/leave", member, object{"membershipId": mid}, 200)
+	f.request(t, "GET", final, member, nil, 404)
+	f.request(t, "DELETE", base+"?membershipId="+oid, owner, nil, 200)
+	f.request(t, "GET", final, owner, nil, 404)
+	f.readAvatar(t, admin, personal, 48)
 }
 
 func TestAvatarLifecycle(t *testing.T) {

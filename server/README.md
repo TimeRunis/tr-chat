@@ -1,6 +1,6 @@
 # TR Chat Light
 
-Go 1.27 单机聊天服务。支持自主注册、本机创建账号、四类设备登录、个人头像、在线状态、昵称修改、私聊申请、邀请入群、退群、群管理、WebSocket 推送、历史分页与断线补拉。文本、图片、视频和普通文件均可在已确认的会话中发送。附件和头像可存入服务器磁盘或 SharePoint Online，详见[文件与存储指南](FILES.md)。
+Go 1.27 单机聊天服务。支持自主注册、本机创建账号、四类设备登录、个人头像、群头像、在线状态、昵称修改、私聊申请、邀请入群、退群、群管理、WebSocket 推送、历史分页与断线补拉。文本、图片、视频和普通文件均可在已确认的会话中发送。附件和头像可存入服务器磁盘或 SharePoint Online，详见[文件与存储指南](FILES.md)。
 
 ## 本地运行
 
@@ -34,6 +34,14 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
     "maxTransfers": 4,
     "timeout": "10m",
     "readyTTL": "24h",
+    "paths": {
+      "timeZone": "Asia/Shanghai",
+      "avatar": "avatars",
+      "groupAvatar": "group-avatars/{conversationId}",
+      "image": "images/{year}/{month}/{day}",
+      "video": "videos/{year}/{month}/{day}",
+      "file": "files"
+    },
     "backends": {
       "disk": { "type": "local", "directory": "attachments" }
     }
@@ -50,13 +58,13 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 | `invite.uses` | `invite-create -uses` | TR_CHAT_INVITE_USES | 新邀请码可用次数，正整数 |
 | `invite.ttl` | `invite-create -ttl` | TR_CHAT_INVITE_TTL | 新邀请码有效期，至少 1 秒，例如 30m、24h、168h |
 
-`files` 的大小上限、用户配额、传输并发、超时与存储目标详见[附件配置](FILES.md)。已有配置升级时请补齐模板中的 `files` 对象。
+`files` 的大小上限、用户配额、传输并发、超时与存储目标详见[附件配置](FILES.md)。`files.paths` 统一设置磁盘和 SharePoint 的[上传目录模板](FILES.md#上传目录模板)，支持日期、类别、上传人和会话 ID 等变量。修改并重启后仅影响新上传。已有 `files` 配置中缺少的 `paths`、`avatars` 和 `thumbnails` 选项会从模板补齐。
 
 优先级从高到低为命令行、环境变量、配置文件。显式指定的文件不存在、存在未知字段或有效配置值非法时会报错。使用 UTF-8 JSON。Windows 路径可写成 `"D:/ChatData"`。使用 `go run` 时建议指定持久配置文件，如 `go run ./cmd/tr-chat serve -config ./bin/config.json`，避免使用临时构建目录。
 
-**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v7，包括运行管理命令。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v8，包括运行管理命令。升级前请停服并备份配置、数据库和已有的 `invite.key`。
 
-**v7 要求重新登录一次**　旧设备会话缺少设备类型，迁移时统一撤销。账号、群聊、私聊、消息、附件和已读进度保留。升级前请先让原生客户端在登录请求中提交 `deviceType`。现有配置未设置 `files.avatars` 时，服务端会从配置模板读取默认值。
+**v8 新增群头像**　从 v7 升级时保留登录状态、个人头像和原附件。旧文件继续按原位置读取。从 v6 或更早版本升级时，缺少设备类型的登录会话会被撤销，需重新登录一次。请先让原生客户端在登录请求中提交 `deviceType`。账号、群聊、私聊、消息和已读进度保留。
 
 **升级影响**　v5 之前的测试私聊需要重新取得同意，确认前的消息不会出现在新加入身份的历史中。v6 保留在群成员原有的可见起点和已读位置。已有群与新群都默认向此后加入的成员开放全部历史，包含升级前发出的邀请。要限制范围，请在受邀人接受前修改群设置。
 
@@ -154,18 +162,18 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 ## 群聊与权限
 
-新建群时创建者自动成为唯一群主，其他人同意邀请后以普通成员身份加入。管理权限分两级。群主与管理员都能修改群名、邀请成员和移除普通成员。**仅群主可以解散群、任免管理员和设置新成员的历史范围。**
+新建群时创建者自动成为唯一群主，其他人同意邀请后以普通成员身份加入。管理权限分两级。群主与管理员都能修改群名、设置或删除群头像、邀请成员和移除普通成员。**仅群主可以解散群、任免管理员和设置新成员的历史范围。**
 
 | 操作 | 群主 owner | 管理员 admin | 普通成员 member |
 | --- | --- | --- | --- |
-| 收发消息、查看可见历史、群文件和成员列表 | 可 | 可 | 可 |
-| 修改群名、邀请成员、移除普通成员 | 可 | 可 | 否 |
+| 收发消息、查看可见历史、群文件、群头像和成员列表 | 可 | 可 | 可 |
+| 修改群名、设置或删除群头像、邀请成员、移除普通成员 | 可 | 可 | 否 |
 | 任命或撤销管理员、解散群、设置新成员历史范围 | 可 | 否 | 否 |
 | 自行退群 | 需解散群 | 可 | 可 |
 
 不能直接移除管理员。群主如需移除某位管理员，应先撤销其管理权限。群主不能被降级或移除。服务端在同一个写事务内核对当前角色和执行变更，降级立即生效。
 
-路径均以 `/api/v1/conversations` 为前缀。群会话摘要与进度中的 role 表示当前账号的角色。所有管理请求均使用**操作者本人**的 membershipId，DELETE 放在查询参数，其余放在 JSON 请求体。
+路径均以 `/api/v1/conversations` 为前缀。群会话摘要与进度中的 role 表示当前账号的角色。群管理写请求均使用**操作者本人**的 membershipId。DELETE 放在查询参数，群头像上传放在 multipart 表单，其余放在 JSON 请求体。
 
 | 操作 | 方法与路径 | 参数 |
 | --- | --- | --- |
@@ -174,11 +182,16 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 | 查看群文件 | GET `/{id}/files` | 可按 category 分类，支持 cursor 和 limit。[请求和响应示例](FILES.md#群文件列表) |
 | 查看成员 | GET `/{id}/members` | 返回 items，包含 userId、displayName、role、membershipId |
 | 修改群名 | PATCH `/{id}` | membershipId、title |
+| 上传或更换群头像 | PUT `/{id}/avatar` | multipart/form-data 提交 membershipId 和 file，返回更新后的群摘要 |
+| 查看群头像 | GET `/{id}/avatar?v=...` | 当前成员可读。使用群摘要中的 avatarUrl 获取 PNG |
+| 删除群头像 | DELETE `/{id}/avatar?membershipId=...` | 返回更新后的群摘要 |
 | 邀请成员 | POST `/{id}/invitations` | membershipId、userId。返回待确认邀请 |
 | 任免管理员 | PUT `/{id}/members/{uid}/role` | membershipId、role。admin 为任命，member 为撤销 |
 | 本人退群 | POST `/{id}/leave` | 提交本人的 membershipId，成功返回 active 为 false |
 | 移除普通成员 | DELETE `/{id}/members/{uid}` | 查询参数 membershipId，uid 为其他成员 |
 | 解散群 | DELETE `/{id}` | membershipId。关闭会话并停用全体成员，保留数据库历史 |
+
+群摘要和同步进度在顶层返回可选的 `avatarUrl`，私聊头像仍取 `peer.avatarUrl`。群头像变更会推送 `conversation.changed`，不产生消息、不增加未读数，也不会出现在群文件中。未设置或已删除时省略该字段。详见[群头像接口](FILES.md#群头像)。
 
 群消息沿用单聊的消息、已读和历史接口。成员或群信息发生变化时，WebSocket 推送 conversation.changed，包含 conversationId、membershipId、active。active 为 true 时刷新摘要和成员列表，为 false 时清除对应加入身份的会话缓存。旧通知不得删除重新入群后产生的新身份。退群再加入会生成新 membershipId，已读位置从新加入时开始。
 

@@ -28,6 +28,19 @@ type Attachment struct {
 	CreatedAt       int64
 }
 
+type Avatar struct {
+	ID              int64
+	UserID          int64
+	StorageConfigID string
+	Provider        string
+	ObjectRef       string
+	ByteSize        int64
+	State           string
+	LeaseUntil      sql.NullInt64
+	CreatedAt       int64
+	ConversationID  sql.NullInt64
+}
+
 type Message struct {
 	ID              int64
 	ConversationID  int64
@@ -40,17 +53,5 @@ type Message struct {
 	Kind            string
 	Body            sql.NullString
 	FileID          sql.NullInt64
-	CreatedAt       int64
-}
-
-type UserAvatar struct {
-	ID              int64
-	UserID          int64
-	StorageConfigID string
-	Provider        string
-	ObjectRef       string
-	ByteSize        int64
-	State           string
-	LeaseUntil      sql.NullInt64
 	CreatedAt       int64
 }

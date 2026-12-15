@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -96,7 +97,7 @@ func TestSharePointSimpleUploadAndDownload(t *testing.T) {
 }
 func TestSharePointUploadSession(t *testing.T) {
 	for _, failed := range []bool{false, true} {
-		key := uuid.NewString()
+		key := "videos/2026/12/15/" + uuid.NewString() + ".mp4"
 		size := chunkSize + 31
 		body := make([]byte, size)
 		body[chunkSize] = 1
@@ -107,6 +108,9 @@ func TestSharePointUploadSession(t *testing.T) {
 			case "login.microsoftonline.com":
 				return reply(200, `{"access_token":"mock","expires_in":3600}`), nil
 			case "graph.microsoft.com":
+				if r.Method == "GET" && r.URL.Path == "/v1.0/drives/drive/items/folder:/videos/2026/12/15" {
+					return reply(200, `{"id":"today","folder":{}}`), nil
+				}
 				if r.URL.Path != "/v1.0/drives/drive/items/folder:/"+key+":/createUploadSession" || r.Method != "POST" {
 					t.Fatal(r.URL.Path)
 				}
@@ -140,5 +144,79 @@ func TestSharePointUploadSession(t *testing.T) {
 		if failed != (err != nil) || failed != cancelled || !failed && (pos != size || ref.Item != "item") {
 			t.Fatal(pos, ref, err, cancelled)
 		}
+	}
+}
+
+func TestSharePointFolderCreation(t *testing.T) {
+	const root = "/v1.0/drives/drive/items/folder"
+	const dir = "群 头像/7"
+	name := uuid.NewString() + ".png"
+	key := dir + "/" + name
+	var alreadyCreated, cleaned bool
+	g := mockGraph(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "login.microsoftonline.com" {
+			return reply(200, `{"access_token":"mock","expires_in":3600}`), nil
+		}
+		if strings.Contains(r.URL.Path, "群 头像") && !strings.Contains(r.URL.EscapedPath(), "%E7%BE%A4%20") {
+			t.Fatal("missing segment encoding", r.URL.EscapedPath())
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + root + ":/" + dir:
+			if alreadyCreated {
+				return reply(200, `{"id":"nested","folder":{}}`), nil
+			}
+			return reply(404, ""), nil
+		case "GET " + root + ":/群 头像":
+			return reply(404, ""), nil
+		case "POST " + root + "/children", "POST /v1.0/drives/drive/items/base/children":
+			var data map[string]any
+			if json.NewDecoder(r.Body).Decode(&data) != nil || data["folder"] == nil || data["@microsoft.graph.conflictBehavior"] != "fail" || r.Header.Get("Content-Type") != "application/json" {
+				t.Fatal(data)
+			}
+			if r.URL.Path == root+"/children" {
+				if data["name"] != "群 头像" {
+					t.Fatal(data)
+				}
+				return reply(201, `{"id":"base","folder":{}}`), nil
+			}
+			if data["name"] != "7" {
+				t.Fatal(data)
+			}
+			alreadyCreated = true
+			return reply(409, ""), nil
+		case "PUT " + root + ":/" + key + ":/content":
+			if !alreadyCreated {
+				t.Fatal("directory not ready")
+			}
+			return reply(201, `{"id":"stored","size":3}`), nil
+		case "DELETE " + root + ":/" + key:
+			cleaned = true
+			return reply(204, ""), nil
+		}
+		t.Fatal(r.Method, r.URL.Path)
+		return nil, nil
+	})
+	ref, err := g.Put(t.Context(), key, strings.NewReader("png"), 3)
+	if err != nil || ref.Key != key || ref.Item != "stored" {
+		t.Fatal(ref, err)
+	}
+	// An interrupted upload may only have a registered key, not a Graph item ID.
+	if err := g.Delete(t.Context(), Ref{Key: key}); err != nil || !cleaned {
+		t.Fatal(err)
+	}
+}
+
+func TestSharePointRejectsFileInDirectoryPath(t *testing.T) {
+	g := mockGraph(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "login.microsoftonline.com" {
+			return reply(200, `{"access_token":"mock","expires_in":3600}`), nil
+		}
+		if r.Method != "GET" || r.URL.Path != "/v1.0/drives/drive/items/folder:/images" {
+			t.Fatal(r.Method, r.URL.Path)
+		}
+		return reply(200, `{"id":"existing","file":{}}`), nil
+	})
+	if _, err := g.Put(t.Context(), "images/"+uuid.NewString(), strings.NewReader("x"), 1); err == nil {
+		t.Fatal("uploaded through a non-directory")
 	}
 }
