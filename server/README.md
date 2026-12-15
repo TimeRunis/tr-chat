@@ -14,7 +14,7 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 另开终端运行 `Invoke-RestMethod http://127.0.0.1:8080/healthz` 检查服务。按 Ctrl+C 停止。Linux 可直接使用 `go build -o bin/tr-chat ./cmd/tr-chat` 构建并运行同名子命令。
 
-启动日志显示配置文件路径、默认存储和监听地址。配置了 SharePoint 时，服务还会在后台检查认证及目标目录的读取权限，详见[启动时检查 SharePoint](FILES.md#启动时检查-sharepoint)。
+启动日志显示配置文件路径、默认存储和监听地址。SharePoint 的 ID 或机密不完整时，仅停用对应存储。默认存储不可用时会暂停新上传，文字聊天仍可用。配置完整时，服务在后台检查认证及目标目录的读取权限，详见[启动时检查 SharePoint](FILES.md#启动时检查-sharepoint)。
 
 ## 配置文件和局域网访问
 

@@ -54,6 +54,10 @@ func (s *Service) UploadGroupAvatar(ctx context.Context, session auth.Session, c
 }
 
 func (s *Service) uploadAvatar(ctx context.Context, session auth.Session, owner avatarOwner, src io.ReaderAt, size int64) error {
+	target := s.stores.Default
+	if target.Driver == nil {
+		return ErrStorage
+	}
 	data, err := s.stores.PrepareAvatar(src, size)
 	if errors.Is(err, storage.ErrAvatarBusy) {
 		return store.ErrBusy
@@ -61,7 +65,6 @@ func (s *Service) uploadAvatar(ctx context.Context, session auth.Session, owner 
 	if err != nil {
 		return err
 	}
-	target := s.stores.Default
 	var key string
 	// Record the key before I/O. The cleanup worker can reclaim interrupted uploads.
 	var id int64

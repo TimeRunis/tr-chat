@@ -54,6 +54,7 @@ type Driver interface {
 type Target struct {
 	ID, Name, Kind string
 	Driver         Driver
+	configErr      error
 }
 
 type Stores struct {
@@ -132,9 +133,11 @@ func New(cfg Config, dir string) (*Stores, error) {
 		case "sharepoint":
 			sp, err := newGraph(b)
 			if err != nil {
-				return nil, fmt.Errorf("SharePoint 配置 %s: %w", id, err)
+				// Keep the configured target for diagnostics. Never redirect uploads to disk.
+				t.configErr = err
+			} else {
+				t.Driver = sp
 			}
-			t.Driver = sp
 			location = strings.Join([]string{b.Tenant, b.Drive, b.Folder}, "/")
 		default:
 			return nil, fmt.Errorf("未知存储类型 %q", b.Type)
@@ -146,7 +149,7 @@ func New(cfg Config, dir string) (*Stores, error) {
 			s.Default = t
 		}
 	}
-	if s.Default.Driver == nil {
+	if s.Default.Name == "" {
 		return nil, errors.New("files.default 未选择有效的存储配置")
 	}
 	return s, nil

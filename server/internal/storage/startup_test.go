@@ -105,3 +105,38 @@ func TestStartupCheckWithLocalDefault(t *testing.T) {
 		t.Fatal("shutdown reported as connection failure")
 	}
 }
+
+func TestIncompleteSharePointIsIsolated(t *testing.T) {
+	cfg := Config{
+		MaxBytes: 1024, UserQuotaBytes: 2048, MaxTransfers: 1, ReadyTTL: "1h", Timeout: "1m",
+		Paths: pathSettings(), Avatars: AvatarConfig{MaxBytes: 1024, MaxPixels: 1000, MaxEdge: 16, MaxConcurrent: 1},
+		Backends: map[string]Backend{
+			"disk":   {Type: "local", Directory: "disk"},
+			"office": {Type: "sharepoint", Tenant: "tenant-private", Client: "client-private", Secret: "secret-private"},
+		},
+	}
+	for _, active := range []string{"disk", "office"} {
+		cfg.Default = active
+		s, err := New(cfg, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Default.Name != active || (s.Default.Driver == nil) != (active == "office") {
+			t.Fatal("unexpected upload destination")
+		}
+		var buf bytes.Buffer
+		s.CheckStartup(t.Context(), slog.New(slog.NewTextHandler(&buf, nil)))
+		logs := buf.String()
+		if strings.Contains(logs, "private") || strings.Contains(logs, "正在检查") || strings.Contains(logs, "未启用 SharePoint") {
+			t.Fatal("invalid or sensitive diagnostics")
+		}
+		if !strings.Contains(logs, "backend=office") || !strings.Contains(logs, "缺少 driveId") ||
+			strings.Contains(logs, "上传已暂停") != (active == "office") {
+			t.Fatal(logs)
+		}
+	}
+	cfg.Default = "typo"
+	if _, err := New(cfg, t.TempDir()); err == nil {
+		t.Fatal("undefined default accepted")
+	}
+}

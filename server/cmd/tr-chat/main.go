@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
+	"golang.org/x/term"
 )
 
 func main() {
@@ -21,6 +23,12 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		slog.Error("tr-chat", "error", err)
+		// Keep a Windows console opened by a double click visible on startup failure.
+		if runtime.GOOS == "windows" && len(os.Args) == 1 && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) {
+			stop()
+			fmt.Fprintln(os.Stderr, "启动失败，按回车键退出。")
+			_, _ = fmt.Scanln()
+		}
 		os.Exit(1)
 	}
 }

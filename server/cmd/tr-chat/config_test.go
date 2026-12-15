@@ -171,6 +171,26 @@ func TestConfigForManagementCommands(t *testing.T) {
 	}
 }
 
+func TestMalformedOfficeConfigDiagnostics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, tc := range []struct{ input, want string }{
+		{"\ufeff" + `{"files":{"backends":{
+  "disk":{"type":"local","directory":"附件"}
+  "office":{"type":"sharepoint","clientSecret":"test-secret"}
+}}}`, "第 3 行第 3 列"},
+		{`{"files":{"office":{"clientSecret":"test-secret"}}}`, "files.backends"},
+		{`{"files":{"backends":{"office":{"clientSecret":"test-secret"`, "第 1 行"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := readConfig(path)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "test-secret") {
+			t.Fatal("expected a safe, actionable configuration error")
+		}
+	}
+}
+
 func TestInvalidConfigFailsBeforeOpeningDB(t *testing.T) {
 	isolateConfig(t)
 	dir := t.TempDir()

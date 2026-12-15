@@ -78,7 +78,13 @@ func (s *Service) CanUpload(ctx context.Context, uid, cid int64) error {
 	if cid <= 0 {
 		return core.ErrInvalid
 	}
-	return conversation.VerifyMember(ctx, s.db.Read, uid, cid, "")
+	if err := conversation.VerifyMember(ctx, s.db.Read, uid, cid, ""); err != nil {
+		return err
+	}
+	if s.stores.Default.Driver == nil {
+		return ErrStorage
+	}
+	return nil
 }
 
 func (s *Service) UploadStatus(ctx context.Context, uid, cid int64, clientID, membership string) (Upload, error) {
@@ -111,6 +117,9 @@ func (s *Service) Upload(ctx context.Context, uid, cid int64, in IncomingFile) (
 		return Upload{}, core.ErrInvalid
 	}
 	target := s.stores.Default
+	if target.Driver == nil {
+		return Upload{}, ErrStorage
+	}
 	var a query.Attachment
 	var key string
 	lease := store.Present(uuid.NewString())

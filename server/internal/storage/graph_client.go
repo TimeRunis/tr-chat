@@ -46,20 +46,29 @@ func (b Backend) clientSecret() (string, error) {
 }
 
 func newGraph(b Backend) (*graph, error) {
-	for _, v := range []string{b.Tenant, b.Client, b.Drive} {
-		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "/?#\\") || v == "." || v == ".." {
-			return nil, errors.New("请配置 tenantId、clientId 和 driveId")
+	var problems []string
+	for _, field := range []struct{ name, value string }{
+		{"tenantId", b.Tenant}, {"clientId", b.Client}, {"driveId", b.Drive}, {"folderId", b.Folder},
+	} {
+		v := field.value
+		if field.name == "folderId" && v == "" {
+			continue
+		}
+		if strings.TrimSpace(v) == "" {
+			problems = append(problems, "缺少 "+field.name)
+		} else if strings.TrimSpace(v) != v || strings.ContainsAny(v, "/?#\\") || v == "." || v == ".." {
+			problems = append(problems, field.name+" 需要填写 ID，不能填写网址或路径")
 		}
 	}
 	if _, err := b.clientSecret(); err != nil {
-		return nil, err
+		problems = append(problems, err.Error())
+	}
+	if len(problems) != 0 {
+		return nil, errors.New(strings.Join(problems, "，"))
 	}
 	drive := "https://graph.microsoft.com/v1.0/drives/" + url.PathEscape(b.Drive)
 	folder := drive + "/root"
 	if b.Folder != "" {
-		if strings.ContainsAny(b.Folder, "/?#\\") || b.Folder == "." || b.Folder == ".." {
-			return nil, errors.New("folderId 应为文档库文件夹 ID")
-		}
 		folder = drive + "/items/" + url.PathEscape(b.Folder)
 	}
 	return &graph{cfg: b, drive: drive, folder: folder, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil

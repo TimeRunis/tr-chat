@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/TimeRunis/tr-chat/server/internal/storage"
@@ -46,9 +47,24 @@ func Read(path string, configTemplate []byte) (Config, error) {
 		return cfg, err
 	}
 	// Windows editors may produce a UTF-8 BOM.
-	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) || errors.Is(err, io.ErrUnexpectedEOF) {
+			pos := len(data)
+			if syntax != nil && syntax.Offset > 0 {
+				pos = int(syntax.Offset) - 1
+			}
+			prefix := data[:pos]
+			line := bytes.Count(prefix, []byte("\n")) + 1
+			column := utf8.RuneCount(prefix[bytes.LastIndexByte(prefix, '\n')+1:]) + 1
+			return cfg, fmt.Errorf("配置文件 %s 第 %d 行第 %d 列附近 JSON 格式错误，请检查逗号、双引号和括号", path, line, column)
+		}
+		if err.Error() == `json: unknown field "office"` {
+			return cfg, fmt.Errorf("配置文件 %s 中 office 应与 disk 并列放在 files.backends 内", path)
+		}
 		return cfg, fmt.Errorf("配置文件 %s 无法解析: %w", path, err)
 	}
 	if dec.Decode(new(any)) != io.EOF {

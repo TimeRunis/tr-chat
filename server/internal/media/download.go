@@ -21,7 +21,7 @@ func locate(stores *storage.Stores, a query.Attachment) (storage.Driver, storage
 func locateObject(stores *storage.Stores, configID, provider, objectRef string) (storage.Driver, storage.Ref, error) {
 	target, ok := stores.Targets[configID]
 	var ref storage.Ref
-	if !ok || target.Kind != provider || json.Unmarshal([]byte(objectRef), &ref) != nil {
+	if !ok || target.Driver == nil || target.Kind != provider || json.Unmarshal([]byte(objectRef), &ref) != nil {
 		return nil, ref, ErrStorage
 	}
 	return target.Driver, ref, nil

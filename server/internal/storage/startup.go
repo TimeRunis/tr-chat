@@ -14,6 +14,16 @@ func (s *Stores) CheckStartup(ctx context.Context, log *slog.Logger) {
 	log.Info("新上传文件和头像的默认存储", "backend", s.Default.Name, "type", s.Default.Kind)
 	checked := false
 	check := func(target Target) {
+		if target.configErr != nil {
+			checked = true
+			isDefault := target.ID == s.Default.ID
+			msg := "SharePoint 配置有误，已停用该存储，请修正配置后重启"
+			if isDefault {
+				msg = "默认 SharePoint 配置有误，文件和头像上传已暂停，请修正配置后重启"
+			}
+			log.Warn(msg, "backend", target.Name, "default", isDefault, "error", target.configErr)
+			return
+		}
 		g, ok := target.Driver.(*graph)
 		if !ok || ctx.Err() != nil {
 			return

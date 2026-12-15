@@ -26,6 +26,10 @@ func withStorage(t *testing.T, dir, backend string) *fixture {
 }
 
 func withThumbnails(t *testing.T, dir, backend, ffmpeg string) *fixture {
+	return withFileBackend(t, dir, backend, ffmpeg, nil)
+}
+
+func withFileBackend(t *testing.T, dir, backend, ffmpeg string, office *storage.Backend) *fixture {
 	t.Helper()
 	db, err := store.Open(t.Context(), dir)
 	if err != nil {
@@ -35,6 +39,9 @@ func withThumbnails(t *testing.T, dir, backend, ffmpeg string) *fixture {
 	cfg.Avatars = storage.AvatarConfig{MaxBytes: 65536, MaxPixels: 1000000, MaxEdge: 120, MaxConcurrent: 1}
 	cfg.Paths = storage.PathConfig{GroupAvatar: "group-avatars/{conversationId}", TimeZone: "Asia/Shanghai", Avatar: "avatars", Image: "images/{year}/{month}/{day}", Video: "videos/{date}", File: "files/{conversationId}/{userId}"}
 	cfg.Thumbnails = storage.ThumbnailConfig{Enabled: true, MaxEdge: 120, MaxBytes: 1 << 20, CacheBytes: 2 << 20, MaxConcurrent: 1, Timeout: "5s", FFmpegPath: ffmpeg, JPEGQScale: 4, MaxPixels: 1000000}
+	if office != nil {
+		cfg.Backends["office"] = *office
+	}
 	stores, err := storage.New(cfg, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +105,34 @@ func (f *fixture) download(t *testing.T, token, path, content string) {
 		t.Fatal("incorrect download", resp.Status, err)
 	}
 }
+
+func TestOfficeConfigDoesNotBlockChatOrLocalFiles(t *testing.T) {
+	dir := t.TempDir()
+	office := &storage.Backend{Type: "sharepoint", Tenant: "tenant", Client: "client", Drive: "drive"}
+	f := withFileBackend(t, dir, "disk", "", office)
+	_, token := f.user(t, "tester")
+	group := f.request(t, "POST", conversations, token, object{"kind": "group", "title": "room", "clientRequestId": uuid.NewString()}, 200)
+	base := conversations + "/" + group["conversationId"].(string)
+	mid := group["membershipId"].(string)
+	file := f.upload(t, token, base, mid, uuid.NewString(), "original", 200)
+	f.request(t, "POST", base+"/messages", token, object{
+		"membershipId": mid, "type": "file", "fileId": file["fileId"], "clientMessageId": uuid.NewString(),
+	}, 200)
+	f.close()
+
+	f = withFileBackend(t, dir, "office", "", office)
+	f.request(t, "GET", "/healthz", "", nil, 200)
+	f.request(t, "POST", base+"/messages", token, object{
+		"membershipId": mid, "type": "text", "text": "still online", "clientMessageId": uuid.NewString(),
+	}, 200)
+	f.download(t, token, "/api/v1/files/"+file["fileId"].(string)+"/content", "original")
+	if got := f.upload(t, token, base, mid, uuid.NewString(), "no fallback", 503); got["code"] != "STORAGE_UNAVAILABLE" {
+		t.Fatal(got)
+	}
+	f.sendAvatar(t, token, []byte("unavailable"), 503)
+	f.putAvatar(t, token, base+"/avatar", mid, []byte("unavailable"), 503)
+}
+
 func TestAttachments(t *testing.T) {
 	dir := t.TempDir()
 	f := withStorage(t, dir, "disk")
