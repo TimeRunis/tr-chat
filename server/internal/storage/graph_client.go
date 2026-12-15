@@ -28,14 +28,31 @@ type graph struct {
 	refresh       time.Time
 }
 
+func (b Backend) clientSecret() (string, error) {
+	if b.Secret != "" && b.SecretEnv != "" {
+		return "", errors.New("clientSecret 和 clientSecretEnv 只能配置一项")
+	}
+	if b.SecretEnv != "" {
+		value := os.Getenv(b.SecretEnv)
+		if strings.TrimSpace(value) == "" {
+			return "", errors.New("未设置 SharePoint 应用密钥环境变量")
+		}
+		return value, nil
+	}
+	if strings.TrimSpace(b.Secret) == "" {
+		return "", errors.New("请配置 SharePoint 应用密钥 clientSecret 或 clientSecretEnv")
+	}
+	return b.Secret, nil
+}
+
 func newGraph(b Backend) (*graph, error) {
-	for _, v := range []string{b.Tenant, b.Client, b.Drive, b.SecretEnv} {
+	for _, v := range []string{b.Tenant, b.Client, b.Drive} {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "/?#\\") || v == "." || v == ".." {
-			return nil, errors.New("请配置 tenantId、clientId、driveId 和 clientSecretEnv")
+			return nil, errors.New("请配置 tenantId、clientId 和 driveId")
 		}
 	}
-	if os.Getenv(b.SecretEnv) == "" {
-		return nil, errors.New("未设置 SharePoint 应用密钥环境变量")
+	if _, err := b.clientSecret(); err != nil {
+		return nil, err
 	}
 	drive := "https://graph.microsoft.com/v1.0/drives/" + url.PathEscape(b.Drive)
 	folder := drive + "/root"
@@ -54,7 +71,14 @@ func (g *graph) access(ctx context.Context) (string, error) {
 	if g.token != "" && time.Now().Before(g.refresh) {
 		return g.token, nil
 	}
-	form := url.Values{"client_id": {g.cfg.Client}, "client_secret": {os.Getenv(g.cfg.SecretEnv)}, "scope": {"https://graph.microsoft.com/.default"}, "grant_type": {"client_credentials"}}
+	secret, err := g.cfg.clientSecret()
+	if err != nil {
+		return "", err
+	}
+	form := url.Values{
+		"client_id": {g.cfg.Client}, "client_secret": {secret},
+		"scope": {"https://graph.microsoft.com/.default"}, "grant_type": {"client_credentials"},
+	}
 	endpoint := "https://login.microsoftonline.com/" + url.PathEscape(g.cfg.Tenant) + "/oauth2/v2.0/token"
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(form.Encode()))
 	if err != nil {

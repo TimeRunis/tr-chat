@@ -41,6 +41,36 @@ func mockGraph(t *testing.T, handle roundTrip) *graph {
 	})
 	return g
 }
+
+func TestSharePointJSONSecret(t *testing.T) {
+	var b Backend
+	if err := json.Unmarshal([]byte(`{"type":"sharepoint","tenantId":"tenant","clientId":"client","driveId":"drive","clientSecret":"test+/=?#&%"}`), &b); err != nil {
+		t.Fatal(err)
+	}
+	g, err := newGraph(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "login.microsoftonline.com" || r.FormValue("client_secret") != "test+/=?#&%" {
+			t.Fatal("unexpected token request")
+		}
+		return reply(200, `{"access_token":"mock","expires_in":3600}`), nil
+	})
+	if token, err := g.access(t.Context()); err != nil || token != "mock" {
+		t.Fatal("JSON secret authentication failed", err)
+	}
+	t.Setenv("CHAT_TEST_EMPTY", "")
+	for _, tc := range []struct{ secret, env string }{
+		{"", ""}, {"   ", ""}, {"", "CHAT_TEST_EMPTY"}, {b.Secret, "CHAT_TEST_EMPTY"},
+	} {
+		b.Secret, b.SecretEnv = tc.secret, tc.env
+		if _, err := newGraph(b); err == nil || strings.Contains(err.Error(), "test+/=") {
+			t.Fatal("missing, ambiguous or exposed secret")
+		}
+	}
+}
+
 func TestSharePointSimpleUploadAndDownload(t *testing.T) {
 	key := uuid.NewString()
 	auth, puts, deleted := 0, 0, false

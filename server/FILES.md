@@ -92,41 +92,27 @@
 
 1. 在 Entra 注册单租户应用，记录租户 ID 和客户端 ID。为专用站点配置 Microsoft Graph 应用权限 `Sites.Selected`，由管理员同意，并对该应用单独授予目标站点 `write` 权限。只完成管理员同意仍无法访问站点。建议专用文档库仅允许应用和受信管理员访问。
 2. 使用有权限的管理工具通过 `GET /sites/{hostname}:/sites/{siteName}` 找到站点，`GET /sites/{siteId}/drives` 选择文档库并获取 `driveId`。若要使用已有文件夹，通过 `GET /drives/{driveId}/root:/{folderPath}` 获取其 `id`。省略 `folderId` 时使用文档库根目录。
-3. 创建应用密钥，将密钥值交给运行服务的环境。`clientSecretEnv` 填写环境变量名称。不要把密钥值写入配置、命令历史或代码仓库。
-4. 在 `config.json` 的 `files.backends` 中保留 `disk` 并增加 `office`，将 `files.default` 改为 `office`。下面是替换整个 `files` 字段的示例。
+3. 在应用的“证书和密码”中创建客户端密码，将生成的“值”填入本机 `config.json` 的 `files.backends.office.clientSecret`。密钥 ID 不能用于认证。密钥以明文保存，限制配置文件和备份的读取权限，避免提交到 Git 或写进编译时使用的模板。
+4. 在 `files.backends` 保留 `disk` 并增加 `office`，将 `files.default` 改为 `office`。保留已有的路径、头像、缩略图和传输参数。下面仅展示需要合并到 `files` 的部分。使用文档库根目录时保持 `folderId` 为空。
 
 ```json
 {
   "default": "office",
-  "maxBytes": 26214400,
-  "userQuotaBytes": 1073741824,
-  "maxTransfers": 4,
-  "timeout": "10m",
-  "readyTTL": "24h",
   "backends": {
     "disk": { "type": "local", "directory": "attachments" },
     "office": {
       "type": "sharepoint",
       "tenantId": "<租户 ID>",
       "clientId": "<应用客户端 ID>",
-      "clientSecretEnv": "TR_CHAT_SP_SECRET",
+      "clientSecret": "<客户端密码的值>",
       "driveId": "<文档库 ID>",
-      "folderId": "<可选的文件夹 ID>"
+      "folderId": ""
     }
   }
 }
 ```
 
-在 `server` 目录使用 PowerShell 7 做临时联调。长期部署请由服务管理器注入环境变量。
-
-```powershell
-$env:TR_CHAT_SP_SECRET = Read-Host 'SharePoint 应用密钥值' -MaskInput
-try {
-    .\bin\tr-chat.exe serve
-} finally {
-    Remove-Item -LiteralPath Env:TR_CHAT_SP_SECRET
-}
-```
+保存并重启服务。直接配置 `clientSecret` 时无需设置环境变量。若部署环境已通过环境变量提供密钥，可用 `"clientSecretEnv": "TR_CHAT_SP_SECRET"` 替换 `clientSecret` 字段。两种来源只能填写一项。轮换密钥时保留原后端名称及存储位置。
 
 首次上传时获取服务端访问令牌。最多 10 MiB 使用简单上传，超过后使用上传会话，按 10 MiB 顺序分片并检查下一段起点。429 和 503 有限重试，若要求等待超过 30 秒则结束本次请求。失败时尝试取消分片会话。当前没有跨进程断点续传。下载由服务端跟随一次 HTTPS 临时跳转并转发内容，Graph 授权头仅发给 Graph。
 

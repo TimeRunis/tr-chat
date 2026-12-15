@@ -31,6 +31,7 @@ type Backend struct {
 	Directory string `json:"directory,omitempty"`
 	Tenant    string `json:"tenantId,omitempty"`
 	Client    string `json:"clientId,omitempty"`
+	Secret    string `json:"clientSecret,omitempty"`
 	SecretEnv string `json:"clientSecretEnv,omitempty"`
 	Drive     string `json:"driveId,omitempty"`
 	Folder    string `json:"folderId,omitempty"`
