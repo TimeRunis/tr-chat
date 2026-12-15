@@ -90,7 +90,7 @@
 
 本版使用 Microsoft 365 公有云的 Microsoft Graph v1.0 和 Microsoft Entra 应用身份。用户通过自己的聊天账号上传和下载。尚未接入本地部署的 SharePoint Server。
 
-1. 在 Entra 注册单租户应用，记录租户 ID 和客户端 ID。为专用站点配置 Microsoft Graph 应用权限 `Sites.Selected`，由管理员同意，并对该应用单独授予目标站点 `write` 权限。只完成管理员同意仍无法访问站点。建议专用文档库仅允许应用和受信管理员访问。
+1. 在 Entra 注册单租户应用，记录租户 ID 和客户端 ID。完成下方的[应用和站点授权](#应用和站点授权)。建议为聊天服务使用专用站点和文档库。
 2. 使用有权限的管理工具通过 `GET /sites/{hostname}:/sites/{siteName}` 找到站点，`GET /sites/{siteId}/drives` 选择文档库并获取 `driveId`。若要使用已有文件夹，通过 `GET /drives/{driveId}/root:/{folderPath}` 获取其 `id`。省略 `folderId` 时使用文档库根目录。
 3. 在应用的“证书和密码”中创建客户端密码，将生成的“值”填入本机 `config.json` 的 `files.backends.office.clientSecret`。密钥 ID 不能用于认证。密钥以明文保存，限制配置文件和备份的读取权限，避免提交到 Git 或写进编译时使用的模板。
 4. 在 `files.backends` 保留 `disk` 并增加 `office`，将 `files.default` 改为 `office`。保留已有的路径、头像、缩略图和传输参数。下面仅展示需要合并到 `files` 的部分。使用文档库根目录时保持 `folderId` 为空。
@@ -114,6 +114,25 @@
 
 保存并重启服务。直接配置 `clientSecret` 时无需设置环境变量。若部署环境已通过环境变量提供密钥，可用 `"clientSecretEnv": "TR_CHAT_SP_SECRET"` 替换 `clientSecret` 字段。两种来源只能填写一项。轮换密钥时保留原后端名称及存储位置。
 
+### 应用和站点授权
+
+服务使用 `client_credentials`，没有交互登录的用户。若 API 权限列表中 `Sites.Selected` 的类型只有“已委托”，服务端无法用它访问站点。
+
+1. 进入 Entra 管理中心，按 `clientId` 找到对应的应用注册。打开“API 权限 → 添加权限 → Microsoft Graph → 应用程序权限”，选择 `Sites.Selected` 并添加。请有权审批的管理员授予租户管理员同意，确认该行类型为“应用程序”，状态为“已授予”。仅修改权限无需更换应用机密。
+2. 请管理员把目标站点的 `write` 角色单独授予该应用。它覆盖整个选定站点，`folderId` 仅指定上传位置。管理员可在 [Graph Explorer](https://developer.microsoft.com/graph/graph-explorer) 中查询 `GET https://graph.microsoft.com/v1.0/sites/root?$select=id,webUrl` 获取租户根站点，子站点按实际路径查询。先核实 `webUrl` 属于目标站点。
+3. 使用有权管理该站点授权的管理员身份检查 `GET /sites/{siteId}/permissions`。如果尚未授权，按[微软站点授权文档](https://learn.microsoft.com/graph/api/site-post-permissions?view=graph-rest-1.0)调用 `POST https://graph.microsoft.com/v1.0/sites/{siteId}/permissions`。此处 `siteId` 取站点查询返回的完整 `id`，请求体内的 `application.id` 填聊天应用的客户端 ID。执行授权的管理工具所需的 `Sites.FullControl.All` 不应授予聊天应用。
+
+```json
+{
+  "roles": ["write"],
+  "grantedToIdentities": [
+    {"application": {"id": "<聊天应用的 clientId>", "displayName": "<应用显示名称>"}}
+  ]
+}
+```
+
+授权生效后重启服务，重新获取应用令牌。用实际上传验证写入权限。
+
 ### 启动时检查 SharePoint
 
 运行 `serve` 后，先核对日志里的 `config` 路径和 `defaultStorage`。默认读取可执行文件旁的 `config.json`。如果配置另存为 `config.sharepoint.json`，请在程序目录运行 `.\tr-chat.exe serve -config .\config.sharepoint.json`。
@@ -134,6 +153,7 @@ INFO SharePoint 连接成功，目标目录可读，未测试写入 backend=offi
 | 默认 SharePoint 配置有误，文件和头像上传已暂停 | 默认目标无法初始化。新上传返回 503，文字聊天及有效存储中的旧文件仍可用。程序不会自行切换到其他存储 |
 | 当前配置未启用 SharePoint | 检查实际加载的文件及 `files.backends` |
 | `AADSTS7000215` 或 `AADSTS7000222` | 分别表示机密无效或已过期。请填写机密值并核对有效期 |
+| Microsoft Graph 拒绝读取目标目录，`HTTP 401` | Entra 已签发令牌，服务在首次 401 后会刷新令牌重试一次。若提示缺少权限声明，检查 `Sites.Selected` 的类型和管理员同意。其他情况按日志检查目标资源或有效期 |
 | `HTTP 403` | 检查 Graph 应用权限、管理员同意和目标站点的单独授权 |
 | `HTTP 400` 或 `HTTP 404` 且无法定位目录 | 核对 `driveId`、`folderId` 和访问权限。`folderId` 需要文件夹 ID |
 | 检查超时或网络请求失败 | 检查服务器到 `login.microsoftonline.com` 和 `graph.microsoft.com` 的网络与代理 |

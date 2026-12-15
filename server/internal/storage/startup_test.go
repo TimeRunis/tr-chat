@@ -78,6 +78,41 @@ func TestSharePointStartupCheck(t *testing.T) {
 	}
 }
 
+func TestSharePointGraph401Diagnostics(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"no roles", `{"error":{"code":"AccessDenied","message":"Either scp or roles claim need to be present in the token. private"}}`, "令牌缺少权限声明"},
+		{"audience", `{"error":{"code":"InvalidAuthenticationToken","message":"Access token validation failure. Invalid audience private"}}`, "目标资源不匹配"},
+		{"expired", `{"error":{"code":"InvalidAuthenticationToken","message":"Access token has expired. private"}}`, "访问令牌已过期"},
+		{"AccessDenied", `{"error":{"code":"accessDenied","message":"private"}}`, "目标站点授权"},
+		{"unknown", `{"error":{"code":"private","message":"private"}}`, "应用程序权限"},
+		{"not json", "private", "应用程序权限"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth, reads := 0, 0
+			g := mockGraph(t, func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Host {
+				case "login.microsoftonline.com":
+					auth++
+					return reply(200, `{"access_token":"mock","expires_in":3600}`), nil
+				case "graph.microsoft.com":
+					reads++
+					return reply(401, tc.body), nil
+				default:
+					t.Fatal("unexpected host")
+					return nil, nil
+				}
+			})
+			err := g.checkFolder(t.Context())
+			if auth != 2 || reads != 2 || err == nil {
+				t.Fatal("expected one token refresh and a final error", auth, reads)
+			}
+			if !strings.Contains(err.Error(), "HTTP 401") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "private") {
+				t.Fatal("incorrect or unfiltered diagnostics")
+			}
+		})
+	}
+}
+
 func TestStartupCheckWithLocalDefault(t *testing.T) {
 	disk := Target{ID: "disk-id", Name: "disk", Kind: "local", Driver: local{t.TempDir()}}
 	s := Stores{Default: disk, Targets: map[string]Target{disk.ID: disk}, Timeout: 20 * time.Millisecond}

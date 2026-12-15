@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -75,15 +76,46 @@ func (g *graph) checkFolder(ctx context.Context) error {
 		_, err := g.folderResult(res)
 		return err
 	}
-	res.Body.Close()
+	defer res.Body.Close()
 	switch res.StatusCode {
-	case http.StatusUnauthorized:
-		return errors.New("Microsoft Graph 未接受访问令牌 (HTTP 401)，请核对应用授权")
-	case http.StatusForbidden:
-		return errors.New("无权读取目标目录 (HTTP 403)，请核对 Graph 应用权限、管理员同意和目标站点授权")
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return graphPermissionError(res)
 	case http.StatusBadRequest, http.StatusNotFound:
 		return fmt.Errorf("无法定位目标目录 (HTTP %d)，请核对 driveId、folderId 和站点访问权限", res.StatusCode)
 	default:
 		return fmt.Errorf("读取 SharePoint 目标目录失败 (HTTP %d)", res.StatusCode)
 	}
+}
+
+// Translate known Graph responses locally. Do not log arbitrary error text,
+// authentication headers, tenant identifiers or tokens.
+func graphPermissionError(res *http.Response) error {
+	var payload struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	var code, message string
+	if decodeResponse(res, &payload) == nil {
+		switch payload.Error.Code {
+		case "InvalidAuthenticationToken", "accessDenied", "unauthenticated", "Authorization_RequestDenied", "insufficient_claims":
+			code = ", " + payload.Error.Code
+		}
+		message = strings.ToLower(payload.Error.Message)
+	}
+	hint := "已取得应用令牌，请核对 Microsoft Graph 应用程序权限和管理员同意"
+	switch {
+	case strings.Contains(message, "either scp or roles"):
+		hint = "令牌缺少权限声明，请核对 Microsoft Graph 应用程序权限及管理员同意，仅有委托权限无法用于此服务"
+	case strings.Contains(message, "invalid audience"):
+		hint = "令牌的目标资源不匹配，请核对 Microsoft Graph 云环境和令牌请求范围"
+	case strings.Contains(message, "token expired"), strings.Contains(message, "token is expired"), strings.Contains(message, "token has expired"):
+		hint = "访问令牌已过期，请核对服务器时间和令牌刷新状态"
+	case payload.Error.Code == "insufficient_claims":
+		hint = "请管理员检查租户的条件访问策略"
+	case res.StatusCode == http.StatusForbidden || strings.EqualFold(payload.Error.Code, "accessDenied"):
+		hint = "无权读取目标目录，请核对 Graph 应用程序权限、管理员同意和目标站点授权"
+	}
+	return fmt.Errorf("Microsoft Graph 拒绝读取目标目录 (HTTP %d%s)，%s", res.StatusCode, code, hint)
 }
