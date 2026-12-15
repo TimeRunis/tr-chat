@@ -2,7 +2,13 @@
 
 Go 1.27 单机聊天服务。支持自主注册、本机创建账号、四类设备登录、个人头像、群头像、在线状态、昵称修改、私聊申请、邀请入群、按群 ID 主动加入、入群审批、退群、群管理、WebSocket 推送、历史分页与断线补拉。文本、图片、视频和普通文件均可在已确认的会话中发送。附件和头像可存入服务器磁盘或 SharePoint Online，详见[文件与存储指南](FILES.md)。
 
-## 本地运行
+## 使用发行包
+
+从 [GitHub Releases](https://github.com/TimeRunis/tr-chat/releases/latest) 下载对应平台的压缩包，解压到可写目录。在程序所在目录依次执行 `.\tr-chat.exe version`、`.\tr-chat.exe invite-create` 和 `.\tr-chat.exe serve`。Linux 将 `.\tr-chat.exe` 替换为 `./tr-chat`。下文示例使用源码构建后的 `bin` 目录，直接运行发行包时请相应调整路径。
+
+`version` 和 `--version` 只显示版本号，不读取配置或打开数据库。启动日志也会显示版本号。
+
+## 从源码运行
 
 在项目的 `server` 目录执行以下 PowerShell 命令。默认使用邀请码注册，生成的邀请码可供一个账号在 7 天内注册。服务没有默认账号。
 
@@ -53,7 +59,7 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 | 配置项 | 临时覆盖参数 | 环境变量 | 用途 |
 | --- | --- | --- | --- |
-| 配置文件路径 | `-config` | TR_CHAT_CONFIG | 指定已有 JSON 文件，适用于全部命令 |
+| 配置文件路径 | `-config` | TR_CHAT_CONFIG | 指定已有 JSON 文件，适用于服务和账号管理命令 |
 | `addr` | `serve -addr` | TR_CHAT_ADDR | HTTP 和 WebSocket 共用的地址及端口 |
 | `dataDir` | `-data` | TR_CHAT_DATA | SQLite 数据库和本机邀请码密钥所在目录 |
 | `registration` | `serve -registration` | TR_CHAT_REGISTRATION | open、invite 或 closed |

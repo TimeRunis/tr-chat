@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,6 +14,24 @@ import (
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/gofrs/flock"
 )
+
+func TestVersionWithoutConfigOrDatabase(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TR_CHAT_CONFIG", filepath.Join(dir, "missing.json"))
+	t.Setenv("TR_CHAT_DATA", filepath.Join(dir, "data"))
+	for _, arg := range []string{"version", "--version"} {
+		var out bytes.Buffer
+		if err := runWithOutput(t.Context(), []string{arg}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); got != "TR Chat Light "+version+"\n" {
+			t.Fatalf("unexpected version output %q", got)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("version should leave the directory empty: %v, %v", entries, err)
+	}
+}
 
 func TestDefaultListener(t *testing.T) {
 	cfg, err := readConfig("config.example.json")

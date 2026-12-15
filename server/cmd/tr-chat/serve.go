@@ -54,7 +54,7 @@ func serve(ctx context.Context, ln net.Listener, db *store.DB, mode auth.Registr
 	server := &http.Server{Handler: api, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	result := make(chan error, 1)
 	go func() { result <- server.Serve(ln) }()
-	slog.Info("TR Chat light", "addr", ln.Addr().String(), "registration", mode)
+	slog.Info("TR Chat Light", "version", version, "addr", ln.Addr().String(), "registration", mode)
 	select {
 	case err := <-result:
 		return err

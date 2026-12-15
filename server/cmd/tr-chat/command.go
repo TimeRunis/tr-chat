@@ -35,10 +35,11 @@ func (cmd *command) parse(args []string) error {
 	case "invite-revoke":
 		flags.Int64Var(&cmd.inviteID, "id", 0, "要撤销的邀请码编号")
 	default:
-		return errors.New("可用命令为 serve、add-user、invite-create、invite-check、invite-list 和 invite-revoke")
+		return errors.New("可用命令为 serve、add-user、invite-create、invite-check、invite-list、invite-revoke 和 version")
 	}
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "用法: tr-chat [serve | add-user | invite-create | invite-check | invite-list | invite-revoke] [选项]")
+		fmt.Fprintln(flags.Output(), "查看版本: tr-chat version 或 tr-chat --version")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {

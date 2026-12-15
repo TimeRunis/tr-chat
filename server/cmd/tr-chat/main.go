@@ -18,6 +18,8 @@ import (
 	"golang.org/x/term"
 )
 
+const version = "v1.0.0"
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -38,6 +40,11 @@ func run(ctx context.Context, args []string) error {
 }
 
 func runWithOutput(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
+		_, err := fmt.Fprintln(out, "TR Chat Light", version)
+		return err
+	}
+
 	action := "serve"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		action, args = args[0], args[1:]
