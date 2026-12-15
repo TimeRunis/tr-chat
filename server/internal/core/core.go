@@ -10,6 +10,7 @@ var (
 	ErrInvalid       = errors.New("invalid request")
 	ErrNotFound      = errors.New("resource not found")
 	ErrMember        = errors.New("invalid membership")
+	ErrReadOnly      = errors.New("read-only conversation")
 	ErrConflict      = errors.New("idempotency conflict")
 	ErrInvitation    = errors.New("invitation is no longer actionable")
 	ErrAlreadyMember = errors.New("already in group")

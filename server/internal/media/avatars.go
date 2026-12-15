@@ -1,19 +1,15 @@
 package media
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"time"
 
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/group"
-	"github.com/TimeRunis/tr-chat/server/internal/storage"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 	"github.com/TimeRunis/tr-chat/server/internal/user"
@@ -35,68 +31,44 @@ func (owner avatarOwner) authorize(ctx context.Context, q *query.Queries, sessio
 	return err
 }
 
-func (s *Service) UploadAvatar(ctx context.Context, session auth.Session, src io.ReaderAt, size int64) (user.User, error) {
-	if err := s.uploadAvatar(ctx, session, avatarOwner{}, src, size); err != nil {
-		return user.User{}, err
-	}
-	return s.users.Profile(ctx, session.ID)
-}
-
-func (s *Service) UploadGroupAvatar(ctx context.Context, session auth.Session, cid int64, membership string, src io.ReaderAt, size int64) (conversation.Summary, error) {
-	owner := avatarOwner{group: sql.NullInt64{Int64: cid, Valid: true}, membership: membership}
-	if err := group.AuthorizeAvatar(ctx, s.db.Read, session.ID, cid, membership); err != nil {
-		return conversation.Summary{}, err
-	}
-	if err := s.uploadAvatar(ctx, session, owner, src, size); err != nil {
-		return conversation.Summary{}, err
-	}
-	return s.conversations.Summary(ctx, session.ID, cid)
-}
-
-func (s *Service) uploadAvatar(ctx context.Context, session auth.Session, owner avatarOwner, src io.ReaderAt, size int64) error {
+// Only the first reservation receives a new object key.
+func (s *Service) reserveAvatar(ctx context.Context, session auth.Session, owner avatarOwner, in UploadRequest) (query.Avatar, error) {
+	var a query.Avatar
 	target := s.stores.Default
-	if target.Driver == nil {
-		return ErrStorage
-	}
-	data, err := s.stores.PrepareAvatar(src, size)
-	if errors.Is(err, storage.ErrAvatarBusy) {
-		return store.ErrBusy
-	}
-	if err != nil {
-		return err
-	}
-	var key string
-	// Record the key before I/O. The cleanup worker can reclaim interrupted uploads.
-	var id int64
-	err = s.db.Write(ctx, func(q *query.Queries) error {
+	clientID := store.Present(in.ClientID)
+	err := s.db.Write(ctx, func(q *query.Queries) error {
 		if err := owner.authorize(ctx, q, session); err != nil {
 			return err
 		}
-		if err := s.checkQuota(ctx, q, session.ID, int64(len(data))); err != nil {
+		var err error
+
+		a, err = q.FindAvatarUpload(ctx, query.FindAvatarUploadParams{UserID: session.ID, ClientUploadID: clientID})
+		if err == nil {
+			if a.ConversationID != owner.group || a.MembershipID.String != owner.membership || a.DeviceID.Int64 != session.DeviceID || a.MediaType != in.MediaType || a.ByteSize != in.Size {
+				return core.ErrConflict
+			}
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err = s.checkQuota(ctx, q, session.ID, in.Size); err != nil {
 			return err
 		}
 		now := time.Now()
-		var err error
-		key, err = s.stores.AvatarKey(session.ID, owner.group.Int64, now)
+		key, err := s.stores.AvatarKey(session.ID, owner.group.Int64, in.MediaType, now)
 		if err != nil {
 			return err
 		}
-		raw, _ := json.Marshal(storage.Ref{Key: key})
-		id, err = q.StartAvatar(ctx, query.StartAvatarParams{
-			UserID: session.ID, ConversationID: owner.group, StorageConfigID: target.ID, Provider: target.Kind, ObjectRef: string(raw),
-			ByteSize: int64(len(data)), CreatedAt: now.UnixMilli(), LeaseUntil: store.Millis(now.Add(s.stores.Timeout + time.Minute)),
+		raw := reservation(target, key, in.Size)
+		a, err = q.StartAvatar(ctx, query.StartAvatarParams{
+			UserID: session.ID, ConversationID: owner.group, StorageConfigID: target.ID, Provider: target.Kind, ObjectRef: raw,
+			ByteSize: in.Size, MediaType: in.MediaType, CreatedAt: now.UnixMilli(), LeaseUntil: s.reservationExpiry(now, in.Size),
+			ClientUploadID: clientID, MembershipID: sql.NullString{String: owner.membership, Valid: owner.group.Valid}, DeviceID: sql.NullInt64{Int64: session.DeviceID, Valid: true},
 		})
 		return err
 	})
-	if err != nil {
-		return err
-	}
-	ref, err := target.Driver.Put(ctx, key, bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return ErrStorage
-	}
-	encoded, _ := json.Marshal(ref)
-	return s.changeAvatar(ctx, session, owner, id, string(encoded))
+	return a, err
 }
 
 func (s *Service) DeleteAvatar(ctx context.Context, session auth.Session) (user.User, error) {
@@ -147,30 +119,22 @@ func (s *Service) changeAvatar(ctx context.Context, session auth.Session, owner 
 	})
 }
 
-func (s *Service) Avatar(ctx context.Context, uid, version int64) (io.ReadCloser, int64, error) {
+func (s *Service) Avatar(ctx context.Context, uid, version int64) (Content, error) {
 	a, err := s.db.Read.CurrentAvatar(ctx, uid)
-	return openAvatar(ctx, s.stores, version, a, err)
+	return s.openAvatar(ctx, version, a, err)
 }
 
-func (s *Service) GroupAvatar(ctx context.Context, uid, cid, version int64) (io.ReadCloser, int64, error) {
+func (s *Service) GroupAvatar(ctx context.Context, uid, cid, version int64) (Content, error) {
 	a, err := s.db.Read.CurrentGroupAvatar(ctx, query.CurrentGroupAvatarParams{ID: cid, UserID: uid})
-	return openAvatar(ctx, s.stores, version, a, err)
+	return s.openAvatar(ctx, version, a, err)
 }
 
-func openAvatar(ctx context.Context, stores *storage.Stores, version int64, a query.Avatar, err error) (io.ReadCloser, int64, error) {
+func (s *Service) openAvatar(ctx context.Context, version int64, a query.Avatar, err error) (Content, error) {
 	if errors.Is(err, sql.ErrNoRows) || err == nil && version != 0 && a.ID != version {
-		return nil, 0, core.ErrNotFound
+		return Content{}, core.ErrNotFound
 	}
 	if err != nil {
-		return nil, 0, err
+		return Content{}, err
 	}
-	driver, ref, err := locateObject(stores, a.StorageConfigID, a.Provider, a.ObjectRef)
-	if err != nil {
-		return nil, 0, err
-	}
-	body, err := driver.Open(ctx, ref, a.ByteSize)
-	if err != nil {
-		return nil, 0, ErrStorage
-	}
-	return body, a.ByteSize, nil
+	return s.openContent(ctx, a.StorageConfigID, a.Provider, a.ObjectRef, a.ByteSize, a.MediaType, "", false, nil)
 }

@@ -128,9 +128,9 @@ func TestSharePointSimpleUploadAndDownload(t *testing.T) {
 func TestSharePointUploadSession(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		key := "videos/2026/12/15/" + uuid.NewString() + ".mp4"
-		size := chunkSize + 31
+		size := ChunkSize + 31
 		body := make([]byte, size)
-		body[chunkSize] = 1
+		body[ChunkSize] = 1
 		var pos int64
 		cancelled := false
 		g := mockGraph(t, func(r *http.Request) (*http.Response, error) {
@@ -150,7 +150,7 @@ func TestSharePointUploadSession(t *testing.T) {
 					cancelled = true
 					return reply(204, ""), nil
 				}
-				end := min(pos+chunkSize, size)
+				end := min(pos+ChunkSize, size)
 				if r.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", pos, end-1, size) || r.ContentLength != end-pos || r.Method != "PUT" {
 					t.Fatal("incorrect chunk range")
 				}

@@ -7,10 +7,10 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,13 +29,18 @@ func withThumbnails(t *testing.T, dir, backend, ffmpeg string) *fixture {
 	return withFileBackend(t, dir, backend, ffmpeg, nil)
 }
 
-func withFileBackend(t *testing.T, dir, backend, ffmpeg string, office *storage.Backend) *fixture {
+func withFileBackend(t *testing.T, dir, backend, ffmpeg string, office *storage.Backend, drivers ...storage.Driver) *fixture {
+	t.Helper()
+	return withTransferLimit(t, dir, backend, ffmpeg, office, 131072, drivers...)
+}
+
+func withTransferLimit(t *testing.T, dir, backend, ffmpeg string, office *storage.Backend, limit storage.Size, drivers ...storage.Driver) *fixture {
 	t.Helper()
 	db, err := store.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := storage.Config{Default: backend, MaxBytes: 131072, UserQuotaBytes: 131072, MaxTransfers: 3, ReadyTTL: "1h", Timeout: "1m", Backends: map[string]storage.Backend{"disk": {Type: "local", Directory: "disk"}, "next": {Type: "local", Directory: "other"}}}
+	cfg := storage.Config{Default: backend, MaxBytes: limit, UserQuotaBytes: limit, MaxTransfers: 3, ReadyTTL: "1h", Timeout: "1m", Backends: map[string]storage.Backend{"disk": {Type: "local", Directory: "disk"}, "next": {Type: "local", Directory: "other"}}}
 	cfg.Avatars = storage.AvatarConfig{MaxBytes: 65536, MaxPixels: 1000000, MaxEdge: 120, MaxConcurrent: 1}
 	cfg.Paths = storage.PathConfig{GroupAvatar: "group-avatars/{conversationId}", TimeZone: "Asia/Shanghai", Avatar: "avatars", Image: "images/{year}/{month}/{day}", Video: "videos/{date}", File: "files/{conversationId}/{userId}"}
 	cfg.Thumbnails = storage.ThumbnailConfig{Enabled: true, MaxEdge: 120, MaxBytes: 1 << 20, CacheBytes: 2 << 20, MaxConcurrent: 1, Timeout: "5s", FFmpegPath: ffmpeg, JPEGQScale: 4, MaxPixels: 1000000}
@@ -46,6 +51,10 @@ func withFileBackend(t *testing.T, dir, backend, ffmpeg string, office *storage.
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(drivers) > 0 {
+		stores.Default.Driver = drivers[0]
+		stores.Targets[stores.Default.ID] = stores.Default
+	}
 	api := app.New(db, auth.RegistrationInvite, stores)
 	f := &fixture{db, api, httptest.NewServer(api)}
 	t.Cleanup(f.close)
@@ -53,43 +62,38 @@ func withFileBackend(t *testing.T, dir, backend, ffmpeg string, office *storage.
 }
 func (f *fixture) upload(t *testing.T, token, base, mid, id, content string, want int) object {
 	t.Helper()
-	var buf bytes.Buffer
-	form := multipart.NewWriter(&buf)
-	part, err := form.CreateFormFile("file", "计划.txt")
+	in := object{"name": "计划.txt", "clientUploadId": id, "membershipId": mid, "size": strconv.Itoa(len(content)), "mediaType": http.DetectContentType([]byte(content))}
+	result := f.request(t, "POST", base+"/uploads", token, in, want)
+	if want != 200 || result["state"] != "uploading" {
+		return result
+	}
+	return f.sendPart(t, token, result["uploadUrl"].(string), "", []byte(content), 200)
+}
+
+func (f *fixture) sendPart(t *testing.T, token, path, span string, body []byte, want int) object {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), "PUT", f.srv.URL+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = io.WriteString(part, content); err != nil {
-		t.Fatal(err)
+	if span != "" {
+		req.Header.Set("Content-Range", span)
 	}
-	if err = form.WriteField("membershipId", mid); err != nil {
-		t.Fatal(err)
-	}
-	if err = form.WriteField("clientUploadId", id); err != nil {
-		t.Fatal(err)
-	}
-	if err = form.Close(); err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(t.Context(), "POST", f.srv.URL+base+"/files", &buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", form.FormDataContentType())
+	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := f.srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var result object
-	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil || resp.StatusCode != want {
-		t.Fatalf("upload HTTP %d: %v %v", resp.StatusCode, result, err)
+	var out object
+	if err = json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != want {
+		t.Fatalf("part HTTP %d: %v %v", resp.StatusCode, out, err)
 	}
-	if want == 200 {
-		return result["data"].(object)
+	if want == 200 || want == 202 {
+		return out["data"].(object)
 	}
-	return result
+	return out
 }
 func (f *fixture) download(t *testing.T, token, path, content string) {
 	t.Helper()
@@ -170,7 +174,7 @@ func TestAttachments(t *testing.T) {
 	delete(req, "text")
 	socket := f.socket(t, member)
 	msg := f.request(t, "POST", base+"/messages", owner, req, 200)
-	if msg["seq"] != "1" || msg["file"].(object)["fileId"] != fileID || len(msg["file"].(object)) != 4 {
+	if msg["seq"] != "1" || msg["file"].(object)["fileId"] != fileID || msg["file"].(object)["isAnimated"] != false || len(msg["file"].(object)) != 5 {
 		t.Fatal(msg)
 	}
 	if again := f.request(t, "POST", base+"/messages", owner, req, 200); again["messageId"] != msg["messageId"] {

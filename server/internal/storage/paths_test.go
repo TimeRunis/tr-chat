@@ -40,9 +40,9 @@ func TestPathExpansion(t *testing.T) {
 			var err error
 			switch tc.media {
 			case "avatar":
-				key, err = s.AvatarKey(12, 0, at)
+				key, err = s.AvatarKey(12, 0, "image/png", at)
 			case "groupAvatar":
-				key, err = s.AvatarKey(12, 45, at)
+				key, err = s.AvatarKey(12, 45, "image/png", at)
 			default:
 				key, err = s.AttachmentKey(tc.media, 12, 45, at)
 			}

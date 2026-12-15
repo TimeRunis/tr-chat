@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
+	"mime"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -23,6 +23,7 @@ import (
 )
 
 type Service struct {
+	uploads       sync.Map
 	db            *store.DB
 	stores        *storage.Stores
 	users         *user.Service
@@ -34,23 +35,41 @@ func New(db *store.DB, stores *storage.Stores, users *user.Service, conversation
 }
 
 var (
-	ErrStorage = errors.New("storage unavailable")
-	ErrQuota   = errors.New("file quota exceeded")
+	ErrStorage  = errors.New("storage unavailable")
+	ErrQuota    = errors.New("file quota exceeded")
+	ErrTooLarge = errors.New("file too large")
 )
+
+type UploadRequest struct {
+	ClientID   string `json:"clientUploadId"`
+	Membership string `json:"membershipId"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size,string"`
+	MediaType  string `json:"mediaType"`
+	IsAnimated bool   `json:"isAnimated"`
+}
+
+func (s *Service) checkRequest(in UploadRequest, maxSize int64) error {
+	if !core.ValidUUID(in.ClientID) || in.Size < 1 {
+		return core.ErrInvalid
+	}
+	if in.Size > maxSize {
+		return ErrTooLarge
+	}
+	if s.stores.Default.Driver == nil {
+		return ErrStorage
+	}
+	return nil
+}
 
 type Upload struct {
 	message.File
-	State     string     `json:"state"`
-	ExpiresAt *time.Time `json:"expiresAt"`
+	State       string      `json:"state"`
+	ExpiresAt   *time.Time  `json:"expiresAt"`
+	Destination Destination `json:"-"`
 }
 
-type IncomingFile struct {
-	Membership, ClientID, Name, MediaType, Checksum string
-	Size                                            int64
-	Source                                          io.ReaderAt
-}
-
-// Both attachment and avatar reservations must check this shared quota in the write transaction.
+// Both attachment and avatar reservations check the shared quota in the write transaction.
 func (s *Service) checkQuota(ctx context.Context, q *query.Queries, uid, size int64) error {
 	used, err := q.StorageUsage(ctx, uid)
 	if err != nil {
@@ -63,7 +82,7 @@ func (s *Service) checkQuota(ctx context.Context, q *query.Queries, uid, size in
 }
 
 func uploadInfo(a query.Attachment) Upload {
-	info := Upload{File: message.File{ID: a.ID, Name: a.OriginalName, Size: a.ByteSize.Int64, MediaType: a.MediaType}, State: a.State}
+	info := Upload{File: message.File{ID: a.ID, Name: a.OriginalName, Size: a.ByteSize.Int64, MediaType: a.MediaType, IsAnimated: a.IsAnimated}, State: a.State}
 	if a.ExpiresAt.Valid {
 		at := time.UnixMilli(a.ExpiresAt.Int64).UTC()
 		info.ExpiresAt = &at
@@ -74,63 +93,71 @@ func uploadInfo(a query.Attachment) Upload {
 	return info
 }
 
-func (s *Service) CanUpload(ctx context.Context, uid, cid int64) error {
-	if cid <= 0 {
-		return core.ErrInvalid
-	}
-	if err := conversation.VerifyMember(ctx, s.db.Read, uid, cid, ""); err != nil {
-		return err
-	}
-	if s.stores.Default.Driver == nil {
-		return ErrStorage
-	}
-	return nil
-}
-
 func (s *Service) UploadStatus(ctx context.Context, uid, cid int64, clientID, membership string) (Upload, error) {
-	if !core.ValidUUID(clientID) || !core.ValidUUID(membership) || cid < 1 {
+	if !core.ValidUUID(membership) {
 		return Upload{}, core.ErrInvalid
 	}
-	a, err := s.db.Read.FindUpload(ctx, query.FindUploadParams{UploaderID: uid, ClientUploadID: clientID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return Upload{}, core.ErrNotFound
-	}
+	a, err := s.findUpload(ctx, uid, cid, clientID, membership)
 	if err != nil {
-		return Upload{}, err
-	}
-	if a.ConversationID != cid || a.MembershipID != membership {
-		return Upload{}, core.ErrNotFound
-	}
-	if err := conversation.VerifyMember(ctx, s.db.Read, uid, cid, membership); err != nil {
 		return Upload{}, err
 	}
 	return uploadInfo(a), nil
 }
 
-// Reserve quota and the idempotency key before remote I/O. Membership is
-// checked again when publishing the result after a potentially long upload.
-func (s *Service) Upload(ctx context.Context, uid, cid int64, in IncomingFile) (Upload, error) {
+func (s *Service) findUpload(ctx context.Context, uid, cid int64, clientID, membership string) (query.Attachment, error) {
+	if !core.ValidUUID(clientID) || cid < 1 {
+		return query.Attachment{}, core.ErrInvalid
+	}
+	a, err := s.db.Read.FindUpload(ctx, query.FindUploadParams{UploaderID: uid, ClientUploadID: clientID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return query.Attachment{}, core.ErrNotFound
+	}
+	if err != nil {
+		return query.Attachment{}, err
+	}
+	if a.ConversationID != cid || membership != "" && a.MembershipID != membership {
+		return query.Attachment{}, core.ErrNotFound
+	}
+	if err = conversation.VerifyMember(ctx, s.db.Read, uid, cid, a.MembershipID); err != nil {
+		return query.Attachment{}, err
+	}
+	return a, nil
+}
+
+// Reserve quota and a single destination before doing any provider I/O.
+func (s *Service) BeginFile(ctx context.Context, uid, cid int64, in UploadRequest) (Upload, error) {
+	if err := s.checkRequest(in, s.stores.MaxBytes); err != nil {
+		return Upload{}, err
+	}
 	in.Name = strings.TrimSpace(in.Name)
-	if !core.ValidUUID(in.Membership) || !core.ValidUUID(in.ClientID) || in.Size < 1 || in.Size > s.stores.MaxBytes ||
-		!utf8.ValidString(in.Name) || len(in.Name) > 255 || in.Name == "" || in.Name == "." || in.Name == ".." ||
+	if cid < 1 || !core.ValidUUID(in.Membership) || !utf8.ValidString(in.Name) || len(in.Name) > 255 || in.Name == "" || in.Name == "." || in.Name == ".." ||
 		strings.ContainsAny(in.Name, "/\\") || strings.IndexFunc(in.Name, unicode.IsControl) >= 0 {
 		return Upload{}, core.ErrInvalid
 	}
-	target := s.stores.Default
-	if target.Driver == nil {
-		return Upload{}, ErrStorage
+	if in.MediaType == "" {
+		in.MediaType = "application/octet-stream"
 	}
+	typ, _, err := mime.ParseMediaType(in.MediaType)
+	if err != nil || len(typ) > 127 || !strings.Contains(typ, "/") {
+		return Upload{}, core.ErrInvalid
+	}
+	if typ == "image/apng" {
+		typ = "image/png"
+	}
+	if in.IsAnimated && typ != "image/gif" && typ != "image/webp" && typ != "image/png" {
+		return Upload{}, core.ErrInvalid
+	}
+	target := s.stores.Default
 	var a query.Attachment
-	var key string
-	lease := store.Present(uuid.NewString())
-	err := s.db.Write(ctx, func(q *query.Queries) error {
+	err = s.db.Write(ctx, func(q *query.Queries) error {
 		if err := conversation.VerifyMember(ctx, q, uid, cid, in.Membership); err != nil {
 			return err
 		}
 		var err error
 		a, err = q.FindUpload(ctx, query.FindUploadParams{UploaderID: uid, ClientUploadID: in.ClientID})
 		if err == nil {
-			if a.ConversationID != cid || a.MembershipID != in.Membership || a.OriginalName != in.Name || a.Sha256.String != in.Checksum || a.ByteSize.Int64 != in.Size {
+			if a.ConversationID != cid || a.MembershipID != in.Membership || a.OriginalName != in.Name || a.ByteSize.Int64 != in.Size ||
+				!a.Sha256.Valid && (a.MediaType != typ || a.IsAnimated != in.IsAnimated) {
 				return core.ErrConflict
 			}
 			return nil
@@ -138,53 +165,54 @@ func (s *Service) Upload(ctx context.Context, uid, cid int64, in IncomingFile) (
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if err := s.checkQuota(ctx, q, uid, in.Size); err != nil {
+		if err = s.checkQuota(ctx, q, uid, in.Size); err != nil {
 			return err
 		}
 		now := time.Now()
-		key, err = s.stores.AttachmentKey(in.MediaType, uid, cid, now)
+		key, err := s.stores.AttachmentKey(typ, uid, cid, now)
 		if err != nil {
 			return err
 		}
-		ref, _ := json.Marshal(storage.Ref{Key: key})
 		a, err = q.StartUpload(ctx, query.StartUploadParams{
 			UploaderID: uid, ConversationID: cid, MembershipID: in.Membership, ClientUploadID: in.ClientID,
-			StorageConfigID: target.ID, Provider: target.Kind, ObjectRef: string(ref),
-			OriginalName: in.Name, MediaType: in.MediaType, ByteSize: sql.NullInt64{Int64: in.Size, Valid: true}, Sha256: store.Present(in.Checksum),
-			LeaseToken: lease, LeaseUntil: store.Millis(now.Add(s.stores.Timeout + time.Minute)), CreatedAt: now.UnixMilli(),
+			StorageConfigID: target.ID, Provider: target.Kind, ObjectRef: reservation(target, key, in.Size),
+			OriginalName: in.Name, MediaType: typ, IsAnimated: in.IsAnimated, ByteSize: sql.NullInt64{Int64: in.Size, Valid: true},
+			LeaseToken: store.Present(uuid.NewString()), LeaseUntil: s.reservationExpiry(now, in.Size), CreatedAt: now.UnixMilli(),
 		})
 		return err
 	})
 	if err != nil {
 		return Upload{}, err
 	}
-	if a.LeaseToken != lease {
-		return uploadInfo(a), nil
+	u := uploadInfo(a)
+	if a.State != "uploading" {
+		return u, nil
 	}
-	ref, err := target.Driver.Put(ctx, key, in.Source, in.Size)
+	u.Destination, err = s.destination(ctx, a.StorageConfigID, a.Provider, a.ObjectRef, a.ByteSize.Int64, a.LeaseUntil, s.fileProgress(ctx, a))
+	return u, err
+}
+
+func (s *Service) publishUpload(ctx context.Context, a query.Attachment, ref storage.Ref) (Upload, error) {
+	encoded, _ := json.Marshal(ref)
 	var ready query.Attachment
-	if err == nil {
-		encoded, _ := json.Marshal(ref)
-		err = s.db.Write(ctx, func(q *query.Queries) error {
-			if err := conversation.VerifyMember(ctx, q, uid, cid, in.Membership); err != nil {
-				return err
-			}
-			var err error
-			ready, err = q.FinishUpload(ctx, query.FinishUploadParams{ID: a.ID, LeaseToken: lease, ObjectRef: string(encoded), ExpiresAt: store.Millis(time.Now().Add(s.stores.TTL))})
+	err := s.db.Write(ctx, func(q *query.Queries) error {
+		if err := conversation.VerifyMember(ctx, q, a.UploaderID, a.ConversationID, a.MembershipID); err != nil {
 			return err
-		})
-	} else {
-		slog.Warn("附件上传失败", "fileId", a.ID, "provider", target.Kind, "error", err)
-		err = ErrStorage
-	}
-	if err != nil {
-		// A crash here is also covered by the upload lease.
-		clean, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = s.db.Write(clean, func(q *query.Queries) error {
-			return q.FailUpload(clean, query.FailUploadParams{ID: a.ID, LeaseToken: lease})
-		})
-		return Upload{}, err
-	}
-	return uploadInfo(ready), nil
+		}
+		var err error
+		ready, err = q.FinishUpload(ctx, query.FinishUploadParams{ID: a.ID, LeaseToken: a.LeaseToken, ObjectRef: string(encoded), ExpiresAt: store.Millis(time.Now().Add(s.stores.TTL)), MediaType: a.MediaType, IsAnimated: a.IsAnimated, Sha256: a.Sha256})
+		if errors.Is(err, sql.ErrNoRows) {
+			return message.ErrFile
+		}
+		return err
+	})
+	return uploadInfo(ready), err
+}
+
+func (s *Service) failUpload(a query.Attachment) {
+	clean, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.db.Write(clean, func(q *query.Queries) error {
+		return q.FailUpload(clean, query.FailUploadParams{ID: a.ID, LeaseToken: a.LeaseToken})
+	})
 }

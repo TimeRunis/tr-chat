@@ -97,13 +97,15 @@ func TestAvatarDefaultsAndOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte(`{"files":{"avatars":{"maxEdge":160}}}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{ // 注释
+ "files":{"avatars":{"maxBytes":"2MB"},"backends":{"disk":{"directory":"https://example.org//a"}}}
+} // 注释`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := readConfig(path)
 	want := base.Files.Avatars
-	want.MaxEdge = 160
-	if err != nil || cfg.Files.Avatars != want || want.MaxPixels == 0 || want.MaxBytes == 0 || want.MaxConcurrent == 0 {
+	want.MaxBytes = 2 << 20
+	if err != nil || cfg.Files.Avatars != want || cfg.Files.Backends["disk"].Directory != "https://example.org//a" || want.MaxBytes == 0 || want.MaxConcurrent == 0 {
 		t.Fatal(cfg.Files.Avatars, err)
 	}
 }
@@ -205,10 +207,13 @@ func TestInvalidConfigFailsBeforeOpeningDB(t *testing.T) {
 		t.Fatal("created a missing explicit config")
 	}
 	for _, edit := range [][2]string{
-		{"8080", "65536"}, {"8080", "invalid"}, {`"data"`, `""`}, {`"invite"`, `"unknown"`},
+		{"0.0.0.0:8080", "0.0.0.0:65536"}, {"0.0.0.0:8080", "0.0.0.0:invalid"}, {`"data"`, `""`}, {`"invite"`, `"unknown"`},
 		{`"uses": 1`, `"uses": 0`}, {"168h", "0s"}, {"dataDir", "dataDirTypo"}, {"}", "} {}"},
 		{"Asia/Shanghai", "Invalid/Zone"}, {"group-avatars/{conversationId}", "../avatars"},
 		{"images/{year}", "images/{unknown}"},
+		{`"resumeTTL": "24h"`, `"resumeTTL": "0s"`},
+		{`"type": "local"`, `"type": "local", "upload": {"mode":"direct"}`},
+		{`"type": "local"`, `"type": "local", "download": {"mode":"unknown"}`},
 	} {
 		data := strings.Replace(string(configTemplate), edit[0], edit[1], 1)
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {

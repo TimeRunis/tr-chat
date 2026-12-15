@@ -21,8 +21,8 @@ var ErrNoThumbnail = errors.New("thumbnail unavailable")
 type ThumbnailConfig struct {
 	Enabled       bool   `json:"enabled"`
 	MaxEdge       int    `json:"maxEdge"`
-	MaxBytes      int    `json:"maxBytes"`
-	CacheBytes    int64  `json:"cacheBytes"`
+	MaxBytes      Size   `json:"maxBytes"`
+	CacheBytes    Size   `json:"cacheBytes"`
 	MaxConcurrent int    `json:"maxConcurrent"`
 	Timeout       string `json:"timeout"`
 	FFmpegPath    string `json:"ffmpegPath"`
@@ -30,7 +30,7 @@ type ThumbnailConfig struct {
 	JPEGQScale    int    `json:"jpegQScale"`
 }
 
-// Only server-detected media can select a demuxer or a SharePoint suffix.
+// Only these formats can select a demuxer or a SharePoint suffix.
 var formats = map[string]struct{ suffix, demuxer string }{
 	"image/jpeg":      {".jpg", "jpeg_pipe"},
 	"image/png":       {".png", "png_pipe"},
@@ -128,7 +128,7 @@ func (s *Stores) Thumbnail(ctx context.Context, driver Driver, ref Ref, size int
 		// Reject non-image responses and oversized dimensions without decoding pixels.
 		dimensions, format, err := image.DecodeConfig(bytes.NewReader(e.data))
 		if err != nil || (format != "jpeg" && format != "png") ||
-			dimensions.Width > 2048 || dimensions.Height > 2048 || len(e.data) > c.cfg.MaxBytes {
+			dimensions.Width > 2048 || dimensions.Height > 2048 || Size(len(e.data)) > c.cfg.MaxBytes {
 			e.err = ErrNoThumbnail
 		}
 	}
@@ -140,7 +140,7 @@ func (s *Stores) Thumbnail(ctx context.Context, driver Driver, ref Ref, size int
 	} else {
 		e.recent = c.lru.PushFront(e)
 		c.used += int64(len(e.data))
-		for c.used > c.cfg.CacheBytes {
+		for c.used > int64(c.cfg.CacheBytes) {
 			old := c.lru.Remove(c.lru.Back()).(*thumbnailEntry)
 			c.used -= int64(len(old.data))
 			delete(c.entries, old.ref)

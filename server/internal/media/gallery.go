@@ -58,7 +58,7 @@ func (s *Service) GroupFiles(ctx context.Context, uid, cid int64, category strin
 		items[i] = GroupFile{
 			ConversationID: cid, MessageID: r.MessageID, Seq: r.Seq, SenderID: r.SenderID,
 			SenderName: r.DisplayName, CreatedAt: time.UnixMilli(r.CreatedAt).UTC(), Category: r.Category,
-			File: message.File{ID: r.FileID, Name: r.OriginalName, Size: r.ByteSize.Int64, MediaType: r.MediaType},
+			File: message.File{ID: r.FileID, Name: r.OriginalName, Size: r.ByteSize.Int64, MediaType: r.MediaType, IsAnimated: r.IsAnimated},
 		}
 	}
 	return core.TrimPage(items, limit, func(f GroupFile) string { return strconv.FormatInt(f.Seq, 10) }), nil

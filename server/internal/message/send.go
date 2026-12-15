@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/TimeRunis/tr-chat/server/internal/conversation/access"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
@@ -98,15 +99,9 @@ func (s *Service) Send(ctx context.Context, uid, cid int64, r MessageRequest) (M
 	hash := r.digest(cid)
 	var m query.Message
 	err := s.db.WriteEvent(ctx, func(q *query.Queries) error {
-		member, err := q.Member(ctx, query.MemberParams{ConversationID: cid, UserID: uid})
-		if errors.Is(err, sql.ErrNoRows) {
-			return core.ErrMember
-		}
+		member, err := access.Writer(ctx, q, uid, cid, r.Membership)
 		if err != nil {
 			return err
-		}
-		if member.MembershipID != r.Membership {
-			return core.ErrMember
 		}
 		m, err = q.PriorMessage(ctx, query.PriorMessageParams{SenderID: uid, ClientMessageID: r.ClientID})
 		if err == nil {

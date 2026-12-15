@@ -36,7 +36,7 @@ func Read(path string, configTemplate []byte) (Config, error) {
 	// Existing installations inherit directory templates and image limits.
 	// Local generation still requires an explicit ffmpegPath.
 	var defaults Config
-	if err := json.Unmarshal(configTemplate, &defaults); err != nil {
+	if err := json.Unmarshal(withoutComments(configTemplate), &defaults); err != nil {
 		return cfg, err
 	}
 	cfg.Files.Thumbnails = defaults.Files.Thumbnails
@@ -48,7 +48,7 @@ func Read(path string, configTemplate []byte) (Config, error) {
 	}
 	// Windows editors may produce a UTF-8 BOM.
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := json.NewDecoder(bytes.NewReader(withoutComments(data)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
 		var syntax *json.SyntaxError
@@ -124,7 +124,10 @@ func (cfg *Config) Resolve(flags *flag.FlagSet) error {
 	if err != nil || cfg.InviteTTL < time.Second {
 		return errors.New("invite.ttl 必须是至少 1 秒的时长")
 	}
-	return cfg.Files.Paths.Validate()
+	if err := cfg.Files.Paths.Validate(); err != nil {
+		return err
+	}
+	return cfg.Files.ValidateTransfers()
 }
 
 func setting(name, fallback string) string {

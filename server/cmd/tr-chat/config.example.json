@@ -1,19 +1,26 @@
 {
+  // 监听所有 IPv4 网卡。只允许本机或同机反向代理时改为 127.0.0.1:8080
   "addr": "0.0.0.0:8080",
+  // 相对路径以本配置文件所在目录为准，存放数据库和邀请码密钥
   "dataDir": "data",
+  // open 开放注册，invite 邀请码注册，closed 关闭自主注册
   "registration": "invite",
   "invite": {
-    "uses": 1,
-    "ttl": "168h"
+    "uses": 1,      // 每个邀请码可注册的账号数
+    "ttl": "168h"   // 有效期，支持 30m、24h、168h
   },
   "files": {
+    // 切换新上传的目标时保留旧后端，历史文件仍需原配置
     "default": "disk",
-    "maxBytes": 26214400,
-    "userQuotaBytes": 1073741824,
-    "maxTransfers": 4,
-    "timeout": "10m",
-    "readyTTL": "24h",
+    // 容量填整数和单位，KB、MB、GB、TB 按 1024 进位
+    "maxBytes": "25MB",        // 单个附件上限
+    "userQuotaBytes": "1GB",   // 每人附件和头像的总配额
+    "maxTransfers": 4,         // 后端同时处理的传输任务数
+    "timeout": "10m",          // 单次后端传输超时
+    "resumeTTL": "24h",        // 本地和中转分片的续传窗口，每次确认分片后重新计时
+    "readyTTL": "24h",         // 上传完成但尚未发消息时保留多久
     "paths": {
+      // 可用 {year}、{month}、{day}、{date}、{hour}、{userId} 等，路径只影响新文件
       "timeZone": "Asia/Shanghai",
       "avatar": "avatars",
       "groupAvatar": "group-avatars/{conversationId}",
@@ -22,23 +29,37 @@
       "file": "files"
     },
     "avatars": {
-      "maxBytes": 5242880,
-      "maxPixels": 16000000,
-      "maxEdge": 512,
+      // 个人头像和群头像由客户端处理成 512×512，服务端不裁剪、不转码
+      "maxBytes": "5MB",
       "maxConcurrent": 2
     },
     "thumbnails": {
-      "enabled": true,
-      "maxEdge": 480,
-      "maxBytes": 1048576,
-      "cacheBytes": 33554432,
+      "enabled": true,           // 关闭后不提供任何缩略图
+      "maxEdge": 480,            // 目标最长边，单位为像素
+      "maxBytes": "1MB",         // 后端接收或生成的单张预览上限
+      "cacheBytes": "32MB",      // 内存缓存总量，0MB 关闭缓存
       "maxConcurrent": 2,
       "timeout": "10s",
+      // 本地存储需要 FFmpeg 绝对路径，留空不生成。SharePoint 使用原生预览
       "ffmpegPath": "",
-      "maxPixels": 40000000,
-      "jpegQScale": 4
+      "maxPixels": 40000000,     // 本地解码像素上限
+      "jpegQScale": 4            // 2 到 31，数值越小画质越高
     },
     "backends": {
+      // 启用 SharePoint 时取消下面 office 配置行的注释，填好参数并将 default 改为 office
+      // 远端默认 direct 直传直下，proxy 全部中转，auto 按文件大小选择
+      // 仅 auto 需要 directThreshold。小于阈值中转，达到或超过阈值直连
+      // "office": {
+      //   "type": "sharepoint",
+      //   "upload": { "mode": "direct" },
+      //   "download": { "mode": "auto", "directThreshold": "10MB" },
+      //   "tenantId": "<租户 ID>",
+      //   "clientId": "<应用客户端 ID>",
+      //   "clientSecret": "<客户端机密的值，请勿提交到 Git>",
+      //   "driveId": "<文档库 ID>",
+      //   "folderId": ""
+      // },
+      // folderId 留空使用文档库根目录。本地目录相对于 dataDir
       "disk": { "type": "local", "directory": "attachments" }
     }
   }

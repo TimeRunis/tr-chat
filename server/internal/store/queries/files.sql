@@ -9,11 +9,15 @@ SELECT CAST(
 
 -- name: StartUpload :one
 INSERT INTO attachment(uploader_id,conversation_id,membership_id,client_upload_id,storage_config_id,provider,object_ref,
- original_name,media_type,byte_size,sha256,state,lease_token,lease_until,created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,'uploading',?,?,?) RETURNING *;
+ original_name,media_type,byte_size,sha256,is_animated,state,lease_token,lease_until,created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'uploading',?,?,?) RETURNING *;
+
+-- name: SaveFileProgress :execrows
+UPDATE attachment SET object_ref=sqlc.arg(progress),lease_until=sqlc.arg(until)
+WHERE id=sqlc.arg(id) AND state='uploading' AND object_ref=sqlc.arg(reserved) AND lease_until>sqlc.arg(now_ms);
 
 -- name: FinishUpload :one
-UPDATE attachment SET state='ready',object_ref=?,expires_at=?,lease_token=NULL,lease_until=NULL
+UPDATE attachment SET state='ready',object_ref=?,expires_at=?,media_type=?,is_animated=?,sha256=?,lease_token=NULL,lease_until=NULL
 WHERE id=? AND state='uploading' AND lease_token=? RETURNING *;
 
 -- name: FailUpload :exec
@@ -25,7 +29,7 @@ UPDATE attachment SET state='bound',expires_at=NULL
 WHERE id=? AND uploader_id=? AND conversation_id=? AND membership_id=? AND state='ready' AND expires_at>?;
 
 -- name: FileDetails :many
-SELECT id,original_name,media_type,byte_size FROM attachment WHERE state='bound' AND id IN (sqlc.slice('ids'));
+SELECT id,original_name,media_type,byte_size,is_animated FROM attachment WHERE state='bound' AND id IN (sqlc.slice('ids'));
 
 -- name: DownloadFile :one
 SELECT a.* FROM attachment a JOIN message msg ON msg.file_id=a.id AND msg.conversation_id=a.conversation_id
@@ -35,7 +39,7 @@ WHERE a.id=? AND a.state='bound' AND m.user_id=? AND m.active=1 AND m.visible_fr
 -- name: GroupFiles :many
 WITH files AS (
     SELECT msg.id AS message_id,msg.seq,msg.sender_id,msg.created_at,u.display_name,
-           a.id AS file_id,a.original_name,a.byte_size,a.media_type,
+           a.id AS file_id,a.original_name,a.byte_size,a.media_type,a.is_animated,
            CAST(CASE WHEN a.media_type LIKE 'image/%' THEN 'image'
                      WHEN a.media_type LIKE 'video/%' THEN 'video'
                      ELSE 'file' END AS TEXT) AS category
@@ -50,12 +54,31 @@ WITH files AS (
 SELECT * FROM files WHERE CAST(sqlc.arg(filter) AS TEXT)='all' OR category=sqlc.arg(filter)
 ORDER BY seq DESC LIMIT sqlc.arg(page_size);
 
--- name: ClaimExpiredFile :one
-UPDATE attachment SET state='deleting',lease_until=sqlc.arg(until),lease_token=sqlc.arg(token)
-WHERE id=(SELECT a.id FROM attachment a
+-- name: ExpiredFile :one
+SELECT * FROM attachment a
 WHERE (a.state='ready' AND a.expires_at<=sqlc.arg(now_ms)) OR (a.state IN ('uploading','deleting') AND a.lease_until<=sqlc.arg(now_ms))
-ORDER BY a.id LIMIT 1) RETURNING *;
+ORDER BY a.id LIMIT 1;
+
+-- name: ClaimExpiredFile :execrows
+UPDATE attachment SET state='deleting',lease_until=sqlc.arg(until),lease_token=sqlc.arg(token)
+WHERE id=sqlc.arg(id) AND object_ref=sqlc.arg(original) AND
+ ((state='ready' AND expires_at<=sqlc.arg(now_ms)) OR (state IN ('uploading','deleting') AND lease_until<=sqlc.arg(now_ms)));
+
+-- name: PendingUploadRefs :many
+SELECT object_ref FROM attachment WHERE state IN ('uploading','deleting')
+UNION ALL SELECT object_ref FROM avatar WHERE lease_until IS NOT NULL;
+
+-- name: ExtendFileLease :exec
+UPDATE attachment SET lease_until=sqlc.arg(until),object_ref=sqlc.arg(progress)
+WHERE id=sqlc.arg(id) AND state='uploading' AND object_ref=sqlc.arg(original) AND lease_until<=sqlc.arg(now_ms);
 
 -- name: DeleteFileRecord :exec
-UPDATE attachment SET state='deleted',lease_until=NULL,lease_token=NULL
+UPDATE attachment SET state='deleted',lease_until=NULL,lease_token=NULL,object_ref='{}'
 WHERE id=? AND state='deleting' AND lease_token=?;
+
+-- name: ForgetPurgedDirectFile :exec
+DELETE FROM attachment WHERE attachment.id=? AND attachment.state='deleted' AND EXISTS (
+    SELECT 1 FROM conversation c JOIN conversation_member m ON m.conversation_id=c.id
+    WHERE c.id=attachment.conversation_id AND c.kind='direct' AND m.user_id=attachment.uploader_id
+    AND (m.active=0 OR m.read_only=1 OR m.membership_id!=attachment.membership_id)
+);

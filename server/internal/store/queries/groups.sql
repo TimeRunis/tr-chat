@@ -20,15 +20,15 @@ AND EXISTS (
 )
 ORDER BY m.user_id;
 
--- name: JoinGroup :one
+-- name: JoinMember :one
 INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,joined_seq,read_seq,created_at)
 VALUES (sqlc.arg(conversation_id),sqlc.arg(user_id),sqlc.arg(membership_id),sqlc.arg(role),
         sqlc.arg(visible_from_seq),sqlc.arg(latest_seq),sqlc.arg(latest_seq),sqlc.arg(created_at))
 ON CONFLICT(conversation_id,user_id) DO UPDATE SET
-    membership_id=excluded.membership_id,role=excluded.role,active=1,
+    membership_id=excluded.membership_id,role=excluded.role,active=1,read_only=0,
     visible_from_seq=excluded.visible_from_seq,joined_seq=excluded.joined_seq,read_seq=excluded.read_seq,
     sent_count=0,sent_at_read=0,created_at=excluded.created_at
-WHERE conversation_member.active=0 RETURNING membership_id;
+WHERE conversation_member.active=0 OR conversation_member.read_only=1 RETURNING membership_id;
 
 -- name: GroupMember :one
 SELECT m.user_id,m.role,m.membership_id,u.display_name,a.id AS avatar_id

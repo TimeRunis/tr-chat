@@ -220,18 +220,18 @@ func (q *Queries) GroupRoster(ctx context.Context, arg GroupRosterParams) ([]Gro
 	return items, nil
 }
 
-const joinGroup = `-- name: JoinGroup :one
+const joinMember = `-- name: JoinMember :one
 INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,joined_seq,read_seq,created_at)
 VALUES (?1,?2,?3,?4,
         ?5,?6,?6,?7)
 ON CONFLICT(conversation_id,user_id) DO UPDATE SET
-    membership_id=excluded.membership_id,role=excluded.role,active=1,
+    membership_id=excluded.membership_id,role=excluded.role,active=1,read_only=0,
     visible_from_seq=excluded.visible_from_seq,joined_seq=excluded.joined_seq,read_seq=excluded.read_seq,
     sent_count=0,sent_at_read=0,created_at=excluded.created_at
-WHERE conversation_member.active=0 RETURNING membership_id
+WHERE conversation_member.active=0 OR conversation_member.read_only=1 RETURNING membership_id
 `
 
-type JoinGroupParams struct {
+type JoinMemberParams struct {
 	ConversationID int64
 	UserID         int64
 	MembershipID   string
@@ -241,8 +241,8 @@ type JoinGroupParams struct {
 	CreatedAt      int64
 }
 
-func (q *Queries) JoinGroup(ctx context.Context, arg JoinGroupParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, joinGroup,
+func (q *Queries) JoinMember(ctx context.Context, arg JoinMemberParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, joinMember,
 		arg.ConversationID,
 		arg.UserID,
 		arg.MembershipID,

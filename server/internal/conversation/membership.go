@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/TimeRunis/tr-chat/server/internal/conversation/access"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 	"github.com/google/uuid"
@@ -41,7 +42,7 @@ func historyPolicy(limit sql.NullInt64) *HistoryPolicy {
 }
 
 func Join(ctx context.Context, q *query.Queries, cid, uid, latest, visibleFrom int64, role string) (string, error) {
-	membership, err := q.JoinGroup(ctx, query.JoinGroupParams{
+	membership, err := q.JoinMember(ctx, query.JoinMemberParams{
 		ConversationID: cid, UserID: uid, MembershipID: uuid.NewString(), Role: role,
 		VisibleFromSeq: visibleFrom, LatestSeq: latest, CreatedAt: time.Now().UnixMilli(),
 	})
@@ -56,9 +57,6 @@ func Changed(ctx context.Context, q *query.Queries, cid int64) error {
 }
 
 func VerifyMember(ctx context.Context, q *query.Queries, uid, cid int64, membership string) error {
-	m, err := q.Member(ctx, query.MemberParams{ConversationID: cid, UserID: uid})
-	if errors.Is(err, sql.ErrNoRows) || err == nil && membership != "" && m.MembershipID != membership {
-		return core.ErrMember
-	}
+	_, err := access.Writer(ctx, q, uid, cid, membership)
 	return err
 }

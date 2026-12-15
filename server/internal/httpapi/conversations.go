@@ -3,6 +3,7 @@ package httpapi
 import (
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
@@ -48,10 +49,20 @@ func (a *API) createConversation(w http.ResponseWriter, r *http.Request, s auth.
 		failure(w, err)
 		return
 	}
-	if item.Peer != nil {
+	if item.Peer != nil && !item.ReadOnly {
 		item.Peer.Online = a.Hub.Online(item.Peer.ID)
 	}
 	success(w, item)
+}
+
+func (a *API) deleteDirect(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	cid := pathID(r)
+	membership := r.URL.Query().Get("membershipId")
+	if err := a.Conversations.DeleteDirect(r.Context(), s.ID, cid, membership); err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, map[string]any{"conversationId": strconv.FormatInt(cid, 10), "membershipId": membership, "active": false})
 }
 
 func (a *API) list(w http.ResponseWriter, r *http.Request, s auth.Session) {
@@ -84,7 +95,7 @@ func (a *API) list(w http.ResponseWriter, r *http.Request, s auth.Session) {
 		return
 	}
 	for _, item := range page.Items {
-		if item.Peer != nil {
+		if item.Peer != nil && !item.ReadOnly {
 			item.Peer.Online = a.Hub.Online(item.Peer.ID)
 		}
 	}

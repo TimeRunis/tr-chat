@@ -1,6 +1,17 @@
 -- name: StartAvatar :one
-INSERT INTO avatar(user_id,conversation_id,storage_config_id,provider,object_ref,byte_size,state,lease_until,created_at)
-VALUES (?,?,?,?,?,?,'uploading',?,?) RETURNING id;
+INSERT INTO avatar(user_id,conversation_id,storage_config_id,provider,object_ref,byte_size,state,lease_until,created_at,
+media_type,client_upload_id,membership_id,device_id)
+VALUES (?,?,?,?,?,?,'uploading',?,?,?,?,?,?) RETURNING *;
+
+-- name: FindAvatarUpload :one
+SELECT * FROM avatar WHERE user_id=? AND client_upload_id=?;
+
+-- name: SaveAvatarProgress :execrows
+UPDATE avatar SET object_ref=sqlc.arg(progress),lease_until=sqlc.arg(until)
+WHERE id=sqlc.arg(id) AND state='uploading' AND object_ref=sqlc.arg(reserved) AND lease_until>sqlc.arg(now_ms);
+
+-- name: FailAvatar :exec
+UPDATE avatar SET state='deleting',lease_until=0 WHERE id=? AND state='uploading';
 
 -- name: RetireAvatar :execrows
 UPDATE avatar SET state='deleting',lease_until=0
@@ -22,10 +33,16 @@ SELECT a.* FROM avatar a JOIN conversation c ON c.id=a.conversation_id
 JOIN conversation_member m ON m.conversation_id=c.id
 WHERE c.id=? AND c.kind='group' AND c.dissolved_at IS NULL AND m.user_id=? AND m.active=1 AND a.state='current';
 
--- name: ClaimExpiredAvatar :one
+-- name: ExpiredAvatar :one
+SELECT * FROM avatar WHERE lease_until<=sqlc.arg(now_ms) ORDER BY lease_until LIMIT 1;
+
+-- name: ClaimExpiredAvatar :execrows
 UPDATE avatar SET state='deleting',lease_until=sqlc.arg(until)
-WHERE id=(SELECT a.id FROM avatar a WHERE a.lease_until<=sqlc.arg(now_ms)
-          ORDER BY a.lease_until LIMIT 1) RETURNING *;
+WHERE id=sqlc.arg(id) AND object_ref=sqlc.arg(original) AND lease_until<=sqlc.arg(now_ms);
+
+-- name: ExtendAvatarLease :exec
+UPDATE avatar SET lease_until=sqlc.arg(until),object_ref=sqlc.arg(progress)
+WHERE id=sqlc.arg(id) AND state='uploading' AND object_ref=sqlc.arg(original) AND lease_until<=sqlc.arg(now_ms);
 
 -- name: DeleteAvatarRecord :exec
 DELETE FROM avatar WHERE id=? AND state='deleting';

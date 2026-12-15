@@ -9,7 +9,6 @@ import (
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/group"
-	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 	"github.com/TimeRunis/tr-chat/server/internal/user"
@@ -51,7 +50,7 @@ func (s *Service) DecideInvitation(ctx context.Context, uid, id int64, decision 
 		if r.State == state {
 			if state == "accepted" {
 				if err := conversation.VerifyMember(ctx, q, uid, r.ConversationID, r.JoinedMembership.String); err != nil {
-					if errors.Is(err, core.ErrMember) {
+					if errors.Is(err, core.ErrMember) || errors.Is(err, core.ErrReadOnly) {
 						return core.ErrInvitation
 					}
 					return err
@@ -67,10 +66,10 @@ func (s *Service) DecideInvitation(ctx context.Context, uid, id int64, decision 
 				if err := user.RequireActive(ctx, q, r.InviterID); err != nil {
 					return err
 				}
-				if _, err := conversation.Join(ctx, q, r.ConversationID, r.InviterID, r.LatestSeq, r.LatestSeq+1, role.Member); err != nil {
+				if _, err := conversation.JoinDirect(ctx, q, r.ConversationID, r.InviterID, r.LatestSeq); err != nil {
 					return err
 				}
-				result.Membership, err = conversation.Join(ctx, q, r.ConversationID, uid, r.LatestSeq, r.LatestSeq+1, role.Member)
+				result.Membership, err = conversation.JoinDirect(ctx, q, r.ConversationID, uid, r.LatestSeq)
 			}
 			if err != nil {
 				return err

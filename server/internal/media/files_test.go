@@ -2,9 +2,7 @@ package media
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -87,9 +85,16 @@ func TestCleanupAndMembershipChangeDuringUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := IncomingFile{Membership: joined.Membership, Name: "x", MediaType: "text/plain", Checksum: fmt.Sprintf("%x", sha256.Sum256([]byte("data"))), Size: 4, Source: strings.NewReader("data"), ClientID: uuid.NewString()}
+	in := UploadRequest{Membership: joined.Membership, Name: "x", MediaType: "text/plain", Size: 4, ClientID: uuid.NewString()}
+	uploadFile := func() (Upload, error) {
+		u, err := files.BeginFile(ctx, uid, team.ID, in)
+		if err != nil {
+			return Upload{}, err
+		}
+		return files.PutFile(ctx, uid, team.ID, in.ClientID, u.Destination.Ticket, Chunk{Body: strings.NewReader("data"), Length: 4, Total: 4})
+	}
 	stores.TTL = time.Millisecond
-	ready, err := files.Upload(ctx, uid, team.ID, in)
+	ready, err := uploadFile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +111,7 @@ func TestCleanupAndMembershipChangeDuringUpload(t *testing.T) {
 	}
 	stores.TTL = time.Hour
 	in.ClientID = uuid.NewString()
-	upload, err := files.Upload(ctx, uid, team.ID, in)
+	upload, err := uploadFile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,15 +135,16 @@ func TestCleanupAndMembershipChangeDuringUpload(t *testing.T) {
 	}
 	paused := pausedStorage{stores.Default.Driver, make(chan struct{}), make(chan struct{})}
 	stores.Default.Driver = paused
+	stores.Targets[stores.Default.ID] = stores.Default
 	in.ClientID = uuid.NewString()
 	done := make(chan error, 1)
-	go func() { _, err := files.Upload(ctx, uid, team.ID, in); done <- err }()
+	go func() { _, err := uploadFile(); done <- err }()
 	select {
 	case <-paused.started:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	retry, err := files.Upload(ctx, uid, team.ID, in)
+	retry, err := files.BeginFile(ctx, uid, team.ID, in)
 	if err != nil || retry.State != "uploading" {
 		t.Fatal("expected one upload", retry, err)
 	}

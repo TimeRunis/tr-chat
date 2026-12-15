@@ -24,6 +24,10 @@ func (l local) Put(ctx context.Context, key string, src io.ReaderAt, size int64)
 		return Ref{}, err
 	}
 	tmp := name + ".part"
+	// A crash during the final copy may leave this private key's staging file.
+	if err := root.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Ref{}, err
+	}
 	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return Ref{}, err

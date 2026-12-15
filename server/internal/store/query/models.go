@@ -26,6 +26,7 @@ type Attachment struct {
 	LeaseUntil      sql.NullInt64
 	ExpiresAt       sql.NullInt64
 	CreatedAt       int64
+	IsAnimated      bool
 }
 
 type Avatar struct {
@@ -39,6 +40,10 @@ type Avatar struct {
 	LeaseUntil      sql.NullInt64
 	CreatedAt       int64
 	ConversationID  sql.NullInt64
+	MediaType       string
+	ClientUploadID  sql.NullString
+	MembershipID    sql.NullString
+	DeviceID        sql.NullInt64
 }
 
 type GroupJoinRequest struct {

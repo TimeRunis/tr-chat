@@ -1,22 +1,19 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"log/slog"
+	"net/http"
 
 	"github.com/TimeRunis/tr-chat/server/internal/core"
-	"github.com/TimeRunis/tr-chat/server/internal/message"
 	"github.com/TimeRunis/tr-chat/server/internal/storage"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 )
-
-func locate(stores *storage.Stores, a query.Attachment) (storage.Driver, storage.Ref, error) {
-	return locateObject(stores, a.StorageConfigID, a.Provider, a.ObjectRef)
-}
 
 func locateObject(stores *storage.Stores, configID, provider, objectRef string) (storage.Driver, storage.Ref, error) {
 	target, ok := stores.Targets[configID]
@@ -35,42 +32,74 @@ func (s *Service) visibleFile(ctx context.Context, uid, id int64) (query.Attachm
 	return a, err
 }
 
-func (s *Service) Thumbnail(ctx context.Context, uid, id int64) ([]byte, error) {
-	// Always check message visibility, including on a cache hit.
-	a, err := s.visibleFile(ctx, uid, id)
-	if err != nil {
-		return nil, err
-	}
-	driver, ref, err := locate(s.stores, a)
-	if err != nil {
-		return nil, err
-	}
-	data, err := s.stores.Thumbnail(ctx, driver, ref, a.ByteSize.Int64, a.MediaType)
-	if errors.Is(err, storage.ErrNoThumbnail) {
-		return nil, core.ErrNotFound
-	}
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("缩略图获取失败", "fileId", id, "provider", a.Provider, "error", err)
-		}
-		return nil, ErrStorage
-	}
-	return data, nil
+// SelectRange is evaluated only for an authorized, proxied original.
+type SelectRange func(size int64) (start, length int64, ok bool)
+
+var ErrRange = errors.New("range not satisfiable")
+
+// Content holds either a stream or a short-lived, already authorized URL.
+type Content struct {
+	Body                 io.ReadCloser
+	URL, MediaType, Name string
+	Size                 int64
+	Range                string
 }
 
-func (s *Service) Download(ctx context.Context, uid, id int64) (message.File, io.ReadCloser, error) {
+func (s *Service) Download(ctx context.Context, uid, id int64, thumbnail bool, selectRange SelectRange) (Content, error) {
 	a, err := s.visibleFile(ctx, uid, id)
 	if err != nil {
-		return message.File{}, nil, err
+		return Content{}, err
 	}
-	driver, ref, err := locate(s.stores, a)
+	return s.openContent(ctx, a.StorageConfigID, a.Provider, a.ObjectRef, a.ByteSize.Int64, a.MediaType, a.OriginalName, thumbnail, selectRange)
+}
+
+func (s *Service) openContent(ctx context.Context, configID, provider, raw string, size int64, mediaType, name string, thumbnail bool, selectRange SelectRange) (Content, error) {
+	driver, ref, err := locateObject(s.stores, configID, provider, raw)
 	if err != nil {
-		return message.File{}, nil, err
+		return Content{}, err
 	}
-	stream, err := driver.Open(ctx, ref, a.ByteSize.Int64)
+	// The origin size is stable and known before fetching a rendition.
+	target := s.stores.Targets[configID]
+	result := Content{MediaType: mediaType, Size: size, Name: name}
+	if target.Download.UsesDirect(size) {
+		direct, ok := driver.(storage.DirectDriver)
+		if !ok {
+			return Content{}, ErrStorage
+		}
+		if thumbnail {
+			result.URL, err = s.stores.DirectThumbnail(ctx, direct, ref, mediaType)
+		} else {
+			result.URL, err = direct.Link(ctx, ref, size)
+		}
+		if err == nil && result.URL == "" {
+			return Content{}, ErrStorage
+		}
+	} else if thumbnail {
+		var data []byte
+		data, err = s.stores.Thumbnail(ctx, driver, ref, size, mediaType)
+		if err == nil {
+			result = Content{Body: io.NopCloser(bytes.NewReader(data)), MediaType: http.DetectContentType(data), Size: int64(len(data))}
+		}
+	} else if selectRange != nil {
+		start, length, ok := selectRange(size)
+		if !ok {
+			return result, ErrRange
+		}
+		ranged, ok := driver.(storage.RangeDriver)
+		if !ok {
+			return Content{}, ErrStorage
+		}
+		result.Body, err = ranged.OpenRange(ctx, ref, size, start, length)
+		result.Range = fmt.Sprintf("bytes %d-%d/%d", start, start+length-1, size)
+		result.Size = length
+	} else {
+		result.Body, err = driver.Open(ctx, ref, size)
+	}
+	if errors.Is(err, storage.ErrNoThumbnail) {
+		return Content{}, core.ErrNotFound
+	}
 	if err != nil {
-		slog.Warn("附件下载失败", "fileId", id, "provider", a.Provider, "error", err)
-		return message.File{}, nil, ErrStorage
+		return Content{}, ErrStorage
 	}
-	return uploadInfo(a).File, stream, nil
+	return result, nil
 }

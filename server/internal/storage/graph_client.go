@@ -15,9 +15,8 @@ import (
 	"time"
 )
 
-// Microsoft Graph v1.0, public cloud. Pre-authorized URLs get a separate
-// request with no Authorization header and never leave this package.
-const chunkSize int64 = 10 << 20
+// 10 MiB is an integer multiple of the 320 KiB Graph fragment size.
+const ChunkSize int64 = 10 << 20
 
 type graph struct {
 	cfg           Backend
@@ -149,7 +148,7 @@ func retryDelay(header string, attempt int) time.Duration {
 	return time.Second << attempt
 }
 
-// Bodies are replayable sections of the bounded multipart spool.
+// Bodies are replayable sections of the bounded upload spool.
 func (g *graph) request(ctx context.Context, method, endpoint string, authorized bool, src io.ReaderAt, offset, length, total int64) (*http.Response, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (authorized && u.Host != "graph.microsoft.com") {
@@ -163,6 +162,10 @@ func (g *graph) request(ctx context.Context, method, endpoint string, authorized
 		req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 		if err != nil {
 			return nil, errors.New("invalid Graph request")
+		}
+		if method == "GET" && length > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
+			req.Header.Set("Accept-Encoding", "identity")
 		}
 		if src != nil {
 			req.ContentLength = length

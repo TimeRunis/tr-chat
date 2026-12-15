@@ -10,37 +10,33 @@ import (
 	"database/sql"
 )
 
-const claimExpiredAvatar = `-- name: ClaimExpiredAvatar :one
+const claimExpiredAvatar = `-- name: ClaimExpiredAvatar :execrows
 UPDATE avatar SET state='deleting',lease_until=?1
-WHERE id=(SELECT a.id FROM avatar a WHERE a.lease_until<=?2
-          ORDER BY a.lease_until LIMIT 1) RETURNING id, user_id, storage_config_id, provider, object_ref, byte_size, state, lease_until, created_at, conversation_id
+WHERE id=?2 AND object_ref=?3 AND lease_until<=?4
 `
 
 type ClaimExpiredAvatarParams struct {
-	Until sql.NullInt64
-	NowMs sql.NullInt64
+	Until    sql.NullInt64
+	ID       int64
+	Original string
+	NowMs    sql.NullInt64
 }
 
-func (q *Queries) ClaimExpiredAvatar(ctx context.Context, arg ClaimExpiredAvatarParams) (Avatar, error) {
-	row := q.db.QueryRowContext(ctx, claimExpiredAvatar, arg.Until, arg.NowMs)
-	var i Avatar
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.StorageConfigID,
-		&i.Provider,
-		&i.ObjectRef,
-		&i.ByteSize,
-		&i.State,
-		&i.LeaseUntil,
-		&i.CreatedAt,
-		&i.ConversationID,
+func (q *Queries) ClaimExpiredAvatar(ctx context.Context, arg ClaimExpiredAvatarParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimExpiredAvatar,
+		arg.Until,
+		arg.ID,
+		arg.Original,
+		arg.NowMs,
 	)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const currentAvatar = `-- name: CurrentAvatar :one
-SELECT a.id, a.user_id, a.storage_config_id, a.provider, a.object_ref, a.byte_size, a.state, a.lease_until, a.created_at, a.conversation_id FROM avatar a JOIN chat_user u ON u.id=a.user_id
+SELECT a.id, a.user_id, a.storage_config_id, a.provider, a.object_ref, a.byte_size, a.state, a.lease_until, a.created_at, a.conversation_id, a.media_type, a.client_upload_id, a.membership_id, a.device_id FROM avatar a JOIN chat_user u ON u.id=a.user_id
 WHERE a.user_id=? AND a.conversation_id IS NULL AND a.state='current' AND u.status='active'
 `
 
@@ -58,12 +54,16 @@ func (q *Queries) CurrentAvatar(ctx context.Context, userID int64) (Avatar, erro
 		&i.LeaseUntil,
 		&i.CreatedAt,
 		&i.ConversationID,
+		&i.MediaType,
+		&i.ClientUploadID,
+		&i.MembershipID,
+		&i.DeviceID,
 	)
 	return i, err
 }
 
 const currentGroupAvatar = `-- name: CurrentGroupAvatar :one
-SELECT a.id, a.user_id, a.storage_config_id, a.provider, a.object_ref, a.byte_size, a.state, a.lease_until, a.created_at, a.conversation_id FROM avatar a JOIN conversation c ON c.id=a.conversation_id
+SELECT a.id, a.user_id, a.storage_config_id, a.provider, a.object_ref, a.byte_size, a.state, a.lease_until, a.created_at, a.conversation_id, a.media_type, a.client_upload_id, a.membership_id, a.device_id FROM avatar a JOIN conversation c ON c.id=a.conversation_id
 JOIN conversation_member m ON m.conversation_id=c.id
 WHERE c.id=? AND c.kind='group' AND c.dissolved_at IS NULL AND m.user_id=? AND m.active=1 AND a.state='current'
 `
@@ -87,6 +87,10 @@ func (q *Queries) CurrentGroupAvatar(ctx context.Context, arg CurrentGroupAvatar
 		&i.LeaseUntil,
 		&i.CreatedAt,
 		&i.ConversationID,
+		&i.MediaType,
+		&i.ClientUploadID,
+		&i.MembershipID,
+		&i.DeviceID,
 	)
 	return i, err
 }
@@ -98,6 +102,96 @@ DELETE FROM avatar WHERE id=? AND state='deleting'
 func (q *Queries) DeleteAvatarRecord(ctx context.Context, id int64) error {
 	_, err := q.db.ExecContext(ctx, deleteAvatarRecord, id)
 	return err
+}
+
+const expiredAvatar = `-- name: ExpiredAvatar :one
+SELECT id, user_id, storage_config_id, provider, object_ref, byte_size, state, lease_until, created_at, conversation_id, media_type, client_upload_id, membership_id, device_id FROM avatar WHERE lease_until<=?1 ORDER BY lease_until LIMIT 1
+`
+
+func (q *Queries) ExpiredAvatar(ctx context.Context, nowMs sql.NullInt64) (Avatar, error) {
+	row := q.db.QueryRowContext(ctx, expiredAvatar, nowMs)
+	var i Avatar
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.StorageConfigID,
+		&i.Provider,
+		&i.ObjectRef,
+		&i.ByteSize,
+		&i.State,
+		&i.LeaseUntil,
+		&i.CreatedAt,
+		&i.ConversationID,
+		&i.MediaType,
+		&i.ClientUploadID,
+		&i.MembershipID,
+		&i.DeviceID,
+	)
+	return i, err
+}
+
+const extendAvatarLease = `-- name: ExtendAvatarLease :exec
+UPDATE avatar SET lease_until=?1,object_ref=?2
+WHERE id=?3 AND state='uploading' AND object_ref=?4 AND lease_until<=?5
+`
+
+type ExtendAvatarLeaseParams struct {
+	Until    sql.NullInt64
+	Progress string
+	ID       int64
+	Original string
+	NowMs    sql.NullInt64
+}
+
+func (q *Queries) ExtendAvatarLease(ctx context.Context, arg ExtendAvatarLeaseParams) error {
+	_, err := q.db.ExecContext(ctx, extendAvatarLease,
+		arg.Until,
+		arg.Progress,
+		arg.ID,
+		arg.Original,
+		arg.NowMs,
+	)
+	return err
+}
+
+const failAvatar = `-- name: FailAvatar :exec
+UPDATE avatar SET state='deleting',lease_until=0 WHERE id=? AND state='uploading'
+`
+
+func (q *Queries) FailAvatar(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, failAvatar, id)
+	return err
+}
+
+const findAvatarUpload = `-- name: FindAvatarUpload :one
+SELECT id, user_id, storage_config_id, provider, object_ref, byte_size, state, lease_until, created_at, conversation_id, media_type, client_upload_id, membership_id, device_id FROM avatar WHERE user_id=? AND client_upload_id=?
+`
+
+type FindAvatarUploadParams struct {
+	UserID         int64
+	ClientUploadID sql.NullString
+}
+
+func (q *Queries) FindAvatarUpload(ctx context.Context, arg FindAvatarUploadParams) (Avatar, error) {
+	row := q.db.QueryRowContext(ctx, findAvatarUpload, arg.UserID, arg.ClientUploadID)
+	var i Avatar
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.StorageConfigID,
+		&i.Provider,
+		&i.ObjectRef,
+		&i.ByteSize,
+		&i.State,
+		&i.LeaseUntil,
+		&i.CreatedAt,
+		&i.ConversationID,
+		&i.MediaType,
+		&i.ClientUploadID,
+		&i.MembershipID,
+		&i.DeviceID,
+	)
+	return i, err
 }
 
 const publishAvatar = `-- name: PublishAvatar :execrows
@@ -150,9 +244,37 @@ func (q *Queries) RetireGroupAvatar(ctx context.Context, conversationID sql.Null
 	return result.RowsAffected()
 }
 
+const saveAvatarProgress = `-- name: SaveAvatarProgress :execrows
+UPDATE avatar SET object_ref=?1,lease_until=?2
+WHERE id=?3 AND state='uploading' AND object_ref=?4 AND lease_until>?5
+`
+
+type SaveAvatarProgressParams struct {
+	Progress string
+	Until    sql.NullInt64
+	ID       int64
+	Reserved string
+	NowMs    sql.NullInt64
+}
+
+func (q *Queries) SaveAvatarProgress(ctx context.Context, arg SaveAvatarProgressParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, saveAvatarProgress,
+		arg.Progress,
+		arg.Until,
+		arg.ID,
+		arg.Reserved,
+		arg.NowMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const startAvatar = `-- name: StartAvatar :one
-INSERT INTO avatar(user_id,conversation_id,storage_config_id,provider,object_ref,byte_size,state,lease_until,created_at)
-VALUES (?,?,?,?,?,?,'uploading',?,?) RETURNING id
+INSERT INTO avatar(user_id,conversation_id,storage_config_id,provider,object_ref,byte_size,state,lease_until,created_at,
+media_type,client_upload_id,membership_id,device_id)
+VALUES (?,?,?,?,?,?,'uploading',?,?,?,?,?,?) RETURNING id, user_id, storage_config_id, provider, object_ref, byte_size, state, lease_until, created_at, conversation_id, media_type, client_upload_id, membership_id, device_id
 `
 
 type StartAvatarParams struct {
@@ -164,9 +286,13 @@ type StartAvatarParams struct {
 	ByteSize        int64
 	LeaseUntil      sql.NullInt64
 	CreatedAt       int64
+	MediaType       string
+	ClientUploadID  sql.NullString
+	MembershipID    sql.NullString
+	DeviceID        sql.NullInt64
 }
 
-func (q *Queries) StartAvatar(ctx context.Context, arg StartAvatarParams) (int64, error) {
+func (q *Queries) StartAvatar(ctx context.Context, arg StartAvatarParams) (Avatar, error) {
 	row := q.db.QueryRowContext(ctx, startAvatar,
 		arg.UserID,
 		arg.ConversationID,
@@ -176,8 +302,27 @@ func (q *Queries) StartAvatar(ctx context.Context, arg StartAvatarParams) (int64
 		arg.ByteSize,
 		arg.LeaseUntil,
 		arg.CreatedAt,
+		arg.MediaType,
+		arg.ClientUploadID,
+		arg.MembershipID,
+		arg.DeviceID,
 	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
+	var i Avatar
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.StorageConfigID,
+		&i.Provider,
+		&i.ObjectRef,
+		&i.ByteSize,
+		&i.State,
+		&i.LeaseUntil,
+		&i.CreatedAt,
+		&i.ConversationID,
+		&i.MediaType,
+		&i.ClientUploadID,
+		&i.MembershipID,
+		&i.DeviceID,
+	)
+	return i, err
 }

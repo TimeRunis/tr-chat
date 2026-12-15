@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/TimeRunis/tr-chat/server/internal/conversation/access"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
@@ -37,10 +38,7 @@ func (s *Service) Recall(ctx context.Context, uid, cid, id int64, membership str
 
 // Check visibility before authorizing the action, using the same transaction as the write.
 func target(ctx context.Context, q *query.Queries, uid, cid, id int64, membership string, recall bool) (query.Message, error) {
-	member, err := q.Member(ctx, query.MemberParams{ConversationID: cid, UserID: uid})
-	if errors.Is(err, sql.ErrNoRows) || err == nil && member.MembershipID != membership {
-		return query.Message{}, core.ErrMember
-	}
+	member, err := access.Writer(ctx, q, uid, cid, membership)
 	if err != nil {
 		return query.Message{}, err
 	}

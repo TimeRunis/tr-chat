@@ -165,7 +165,7 @@ func TestGroupFileGallery(t *testing.T) {
 	}
 	entry := next["items"].([]any)[0].(object)
 	if entry["category"] != "image" || entry["messageId"] != photo["messageId"] || entry["senderId"] != ownerID || entry["senderName"] != "owner" ||
-		entry["conversationId"] != group["conversationId"] || entry["createdAt"] != photo["createdAt"] || len(entry["file"].(object)) != 4 ||
+		entry["conversationId"] != group["conversationId"] || entry["createdAt"] != photo["createdAt"] || len(entry["file"].(object)) != 5 ||
 		entry["file"].(object)["fileId"] != photo["file"].(object)["fileId"] || entry["file"].(object)["mediaType"] != "image/png" {
 		t.Fatal(entry)
 	}

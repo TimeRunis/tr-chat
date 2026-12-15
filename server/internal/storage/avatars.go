@@ -1,61 +1,58 @@
 package storage
 
 import (
-	"bytes"
 	"errors"
 	"image"
 	_ "image/jpeg"
-	"image/png"
+	_ "image/png"
 	"io"
 
-	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
 type AvatarConfig struct {
-	MaxBytes      int64 `json:"maxBytes"`
-	MaxPixels     int   `json:"maxPixels"`
-	MaxEdge       int   `json:"maxEdge"`
-	MaxConcurrent int   `json:"maxConcurrent"`
+	MaxBytes      Size `json:"maxBytes"`
+	MaxConcurrent int  `json:"maxConcurrent"`
+	// Older templates included resize settings. Dimensions are now fixed.
+	MaxPixels int `json:"maxPixels,omitempty"`
+	MaxEdge   int `json:"maxEdge,omitempty"`
 }
 
+const AvatarEdge = 512
+
 var (
-	ErrAvatarFormat = errors.New("invalid avatar image")
-	ErrAvatarSize   = errors.New("avatar too large")
-	ErrAvatarBusy   = errors.New("avatar processing busy")
+	ErrAvatarFormat     = errors.New("invalid avatar image")
+	ErrAvatarSize       = errors.New("avatar too large")
+	ErrAvatarDimensions = errors.New("expected a 512x512 avatar")
+	ErrAvatarBusy       = errors.New("avatar validation busy")
 )
 
-// PrepareAvatar stores only the rendered square, discarding original metadata.
-func (s *Stores) PrepareAvatar(src io.ReaderAt, size int64) ([]byte, error) {
-	if size > s.Avatars.MaxBytes {
-		return nil, ErrAvatarSize
+func AvatarType(mediaType string) bool {
+	return mediaType == "image/png" || mediaType == "image/jpeg" || mediaType == "image/webp"
+}
+
+// Check the header before decoding. Decode only to reject broken images;
+// the caller writes the original bytes, including the original image format.
+func (s *Stores) ValidateAvatar(src io.ReaderAt, size int64) (string, error) {
+	if size < 1 || size > int64(s.Avatars.MaxBytes) {
+		return "", ErrAvatarSize
 	}
 	select {
 	case s.avatarSlots <- struct{}{}:
 		defer func() { <-s.avatarSlots }()
 	default:
-		return nil, ErrAvatarBusy
+		return "", ErrAvatarBusy
 	}
 	cfg, format, err := image.DecodeConfig(io.NewSectionReader(src, 0, size))
-	if err != nil || (format != "png" && format != "jpeg" && format != "webp") || cfg.Width < 1 || cfg.Height < 1 {
-		return nil, ErrAvatarFormat
+	if err != nil || !AvatarType("image/"+format) {
+		return "", ErrAvatarFormat
 	}
-	if cfg.Width > s.Avatars.MaxPixels/cfg.Height {
-		return nil, ErrAvatarSize
+	if cfg.Width != AvatarEdge || cfg.Height != AvatarEdge {
+		return "", ErrAvatarDimensions
 	}
 	img, _, err := image.Decode(io.NewSectionReader(src, 0, size))
-	if err != nil || img.Bounds().Size() != image.Pt(cfg.Width, cfg.Height) {
-		return nil, ErrAvatarFormat
+	if err != nil || img.Bounds().Size() != image.Pt(AvatarEdge, AvatarEdge) {
+		return "", ErrAvatarFormat
 	}
-	side := min(cfg.Width, cfg.Height)
-	corner := img.Bounds().Min.Add(image.Pt((cfg.Width-side)/2, (cfg.Height-side)/2))
-	square := image.Rect(0, 0, side, side).Add(corner)
-	edge := min(side, s.Avatars.MaxEdge)
-	dst := image.NewNRGBA(image.Rect(0, 0, edge, edge))
-	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), img, square, draw.Src, nil)
-	var out bytes.Buffer
-	if err := png.Encode(&out, dst); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
+	return "image/" + format, nil
 }

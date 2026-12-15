@@ -43,7 +43,7 @@ func avatarFixture(t *testing.T, dir string) (*storage.Stores, *bytes.Buffer) {
 		t.Fatal(err)
 	}
 	var input bytes.Buffer
-	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 64, 64))); err != nil {
+	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 512, 512))); err != nil {
 		t.Fatal(err)
 	}
 	return stores, &input
@@ -81,7 +81,10 @@ func TestAvatarPublicationAndCleanup(t *testing.T) {
 	}
 	original := login()
 	upload := func(s auth.Session) (user.User, error) {
-		return files.UploadAvatar(ctx, s, bytes.NewReader(input.Bytes()), int64(input.Len()))
+		if err := submitAvatar(ctx, files, s, 0, "", input.Bytes()); err != nil {
+			return user.User{}, err
+		}
+		return users.Profile(ctx, s.ID)
 	}
 	first, err := upload(original)
 	if err != nil || first.AvatarURL == "" {
@@ -89,11 +92,13 @@ func TestAvatarPublicationAndCleanup(t *testing.T) {
 	}
 	actual := stores.Default.Driver
 	stores.Default.Driver = failedUpload{actual}
+	stores.Targets[stores.Default.ID] = stores.Default
 	if _, err := upload(original); !errors.Is(err, ErrStorage) {
 		t.Fatal(err)
 	}
 	paused := &pausedStorage{actual, make(chan struct{}), make(chan struct{})}
 	stores.Default.Driver = paused
+	stores.Targets[stores.Default.ID] = stores.Default
 	done := make(chan error, 1)
 	go func() { _, err := upload(original); done <- err }()
 	select {
@@ -117,16 +122,19 @@ func TestAvatarPublicationAndCleanup(t *testing.T) {
 		t.Fatal(current, err)
 	}
 	stores.Default.Driver = actual
+	stores.Targets[stores.Default.ID] = stores.Default
 	if _, err := files.DeleteAvatar(ctx, replacement); err != nil {
 		t.Fatal(err)
 	}
-	if more, err := files.cleanAvatar(ctx); !more || err != nil {
-		t.Fatal(more, err)
+	for range 2 {
+		if more, err := files.cleanAvatar(ctx); !more || err != nil {
+			t.Fatal(more, err)
+		}
 	}
 	if more, err := files.cleanAvatar(ctx); more || err != nil {
 		t.Fatal("cleanup claimed an unexpired upload", err)
 	}
-	if objects, err := os.ReadDir(filepath.Join(dir, "disk", "avatars", "1")); err != nil || len(objects) != 1 || objects[0].IsDir() {
+	if objects, err := os.ReadDir(filepath.Join(dir, "disk", "avatars", "1")); err != nil || len(objects) != 0 {
 		t.Fatal(objects, err)
 	}
 	stores.Quota = 1
@@ -187,7 +195,10 @@ func TestDemotedAdminCannotPublishGroupAvatar(t *testing.T) {
 		t.Fatal(err)
 	}
 	upload := func(session auth.Session, membership string) (conversation.Summary, error) {
-		return files.UploadGroupAvatar(ctx, session, team.ID, membership, bytes.NewReader(input.Bytes()), int64(input.Len()))
+		if err := submitAvatar(ctx, files, session, team.ID, membership, input.Bytes()); err != nil {
+			return conversation.Summary{}, err
+		}
+		return conversations.Summary(ctx, session.ID, team.ID)
 	}
 	first, err := upload(owner, team.Membership)
 	if err != nil || first.AvatarURL == "" {
@@ -195,6 +206,7 @@ func TestDemotedAdminCannotPublishGroupAvatar(t *testing.T) {
 	}
 	paused := &pausedStorage{stores.Default.Driver, make(chan struct{}), make(chan struct{})}
 	stores.Default.Driver = paused
+	stores.Targets[stores.Default.ID] = stores.Default
 	done := make(chan error, 1)
 	go func() { _, err := upload(admin, joined.Membership); done <- err }()
 	select {
@@ -213,4 +225,13 @@ func TestDemotedAdminCannotPublishGroupAvatar(t *testing.T) {
 	if err != nil || current.AvatarURL != first.AvatarURL {
 		t.Fatal("group avatar changed after demotion", current, err)
 	}
+}
+func submitAvatar(ctx context.Context, files *Service, s auth.Session, cid int64, mid string, data []byte) error {
+	in := UploadRequest{ClientID: uuid.NewString(), Membership: mid, MediaType: "image/png", Size: int64(len(data))}
+	u, err := files.BeginAvatar(ctx, s, cid, in)
+	if err != nil {
+		return err
+	}
+	_, err = files.PutAvatar(ctx, s, cid, in.ClientID, u.Destination.Ticket, Chunk{Length: in.Size, Total: in.Size, Body: bytes.NewReader(data)})
+	return err
 }

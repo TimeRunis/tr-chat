@@ -2,13 +2,13 @@ package httpapi_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
-	"mime/multipart"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,45 +24,23 @@ func (f *fixture) sendAvatar(t *testing.T, token string, data []byte, want int) 
 
 func (f *fixture) putAvatar(t *testing.T, token, path, membership string, data []byte, want int) object {
 	t.Helper()
-	var form bytes.Buffer
-	writer := multipart.NewWriter(&form)
-	if membership != "" {
-		if err := writer.WriteField("membershipId", membership); err != nil {
-			t.Fatal(err)
-		}
+	typ := http.DetectContentType(data)
+	if !strings.HasPrefix(typ, "image/") {
+		typ = "image/png"
 	}
-	part, err := writer.CreateFormFile("file", "test.png")
-	if err != nil {
-		t.Fatal(err)
+	in := object{"mediaType": typ, "clientUploadId": uuid.NewString(), "membershipId": membership, "size": strconv.Itoa(len(data))}
+	status := want
+	if want == 415 || want == 422 {
+		status = 200
 	}
-	if _, err = part.Write(data); err != nil {
-		t.Fatal(err)
+	result := f.request(t, "POST", path+"/uploads", token, in, status)
+	if status != 200 {
+		return result
 	}
-	if err = writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(t.Context(), "PUT", f.srv.URL+path, &form)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	res, err := f.srv.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	var out object
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil || res.StatusCode != want {
-		t.Fatal(res.Status, err, out)
-	}
-	if want == 200 {
-		return out["data"].(object)
-	}
-	return out
+	return f.sendPart(t, token, result["uploadUrl"].(string), "", data, want)
 }
 
-func (f *fixture) readAvatar(t *testing.T, token, path string, side int) image.Image {
+func (f *fixture) readAvatar(t *testing.T, token, path string, expected []byte) image.Image {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), "GET", f.srv.URL+path, nil)
 	if err != nil {
@@ -74,8 +52,12 @@ func (f *fixture) readAvatar(t *testing.T, token, path string, side int) image.I
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
-	data, err := png.Decode(res.Body)
-	if err != nil || res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" || res.Header.Get("Cache-Control") != "no-store" || data.Bounds().Size() != image.Pt(side, side) {
+	raw, err := io.ReadAll(res.Body)
+	if err != nil || !bytes.Equal(raw, expected) {
+		t.Fatal("avatar bytes changed", err)
+	}
+	data, format, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/"+format || res.Header.Get("Cache-Control") != "no-store" || data.Bounds().Size() != image.Pt(512, 512) {
 		t.Fatal("unexpected avatar", res.Status, err)
 	}
 	return data
@@ -93,7 +75,7 @@ func TestGroupAvatarLifecycle(t *testing.T) {
 	endpoint := base + "/avatar"
 	oid := group["membershipId"].(string)
 	var src bytes.Buffer
-	if err := png.Encode(&src, image.NewGray(image.Rect(0, 0, 64, 48))); err != nil {
+	if err := png.Encode(&src, image.NewGray(image.Rect(0, 0, 512, 512))); err != nil {
 		t.Fatal(err)
 	}
 	personal := f.sendAvatar(t, owner, src.Bytes(), 200)["avatarUrl"].(string)
@@ -107,7 +89,7 @@ func TestGroupAvatarLifecycle(t *testing.T) {
 	f.request(t, "GET", initial, "", nil, 401)
 	mid := f.decide(t, member, f.pending(t, member), "accept", 200)["membershipId"].(string)
 	adminMid := f.decide(t, admin, f.pending(t, admin), "accept", 200)["membershipId"].(string)
-	f.readAvatar(t, member, initial, 48)
+	f.readAvatar(t, member, initial, src.Bytes())
 	f.putAvatar(t, member, endpoint, mid, src.Bytes(), 403)
 	f.request(t, "DELETE", endpoint+"?membershipId="+mid, member, nil, 403)
 	f.putAvatar(t, owner, endpoint, mid, src.Bytes(), 403)
@@ -117,7 +99,7 @@ func TestGroupAvatarLifecycle(t *testing.T) {
 	}
 	role("admin")
 	f.putAvatar(t, admin, endpoint, adminMid, []byte("broken"), 415)
-	f.readAvatar(t, admin, initial, 48)
+	f.readAvatar(t, admin, initial, src.Bytes())
 	watch := f.socket(t, member)
 	settings := f.putAvatar(t, admin, endpoint, adminMid, src.Bytes(), 200)
 	if settings["latestSeq"] != "0" || settings["role"] != "admin" {
@@ -128,13 +110,13 @@ func TestGroupAvatarLifecycle(t *testing.T) {
 		t.Fatal(change)
 	}
 	f.request(t, "GET", initial, member, nil, 404)
-	f.readAvatar(t, member, next, 48)
-	f.readAvatar(t, owner, personal, 48)
+	f.readAvatar(t, member, next, src.Bytes())
+	f.readAvatar(t, owner, personal, src.Bytes())
 	f.request(t, "GET", "/api/v1/users/"+aid+"/avatar", member, nil, 404)
 	checkSequences(t, f.request(t, "GET", base+"/files", owner, nil, 200))
 	f.close()
 	f = withStorage(t, dir, "next")
-	f.readAvatar(t, member, next, 48)
+	f.readAvatar(t, member, next, src.Bytes())
 	check := func(want any) {
 		t.Helper()
 		for _, p := range []string{conversations, "/api/v1/sync/conversations"} {
@@ -156,7 +138,7 @@ func TestGroupAvatarLifecycle(t *testing.T) {
 	f.request(t, "GET", final, member, nil, 404)
 	f.request(t, "DELETE", base+"?membershipId="+oid, owner, nil, 200)
 	f.request(t, "GET", final, owner, nil, 404)
-	f.readAvatar(t, admin, personal, 48)
+	f.readAvatar(t, admin, personal, src.Bytes())
 }
 
 func TestAvatarLifecycle(t *testing.T) {
@@ -166,11 +148,11 @@ func TestAvatarLifecycle(t *testing.T) {
 	peer, bob := f.user(t, "bob")
 	url := "/api/v1/users/" + id + "/avatar"
 	f.request(t, "GET", url, alice, nil, 404)
-	f.request(t, "PUT", myAvatar, "", nil, 401)
-	f.request(t, "PUT", myAvatar, alice, object{"file": "wrong"}, 400)
+	f.request(t, "POST", myAvatar+"/uploads", "", nil, 401)
+	f.request(t, "POST", myAvatar+"/uploads", alice, object{"file": "wrong"}, 400)
 	f.request(t, "DELETE", url, bob, nil, 405)
 	var src bytes.Buffer
-	img := image.NewRGBA(image.Rect(0, 0, 320, 160))
+	img := image.NewRGBA(image.Rect(0, 0, 512, 512))
 	for y := range 160 {
 		for x := 80; x < 240; x++ {
 			img.SetRGBA(x, y, color.RGBA{R: 255, A: 255})
@@ -190,8 +172,8 @@ func TestAvatarLifecycle(t *testing.T) {
 	}
 	f.request(t, "GET", path, "", nil, 401)
 	f.request(t, "GET", url+"?v=0", bob, nil, 400)
-	if _, _, _, a := f.readAvatar(t, bob, path, 120).At(0, 0).RGBA(); a != 65535 {
-		t.Fatal("expected a centered crop")
+	if _, _, _, a := f.readAvatar(t, bob, path, src.Bytes()).At(0, 0).RGBA(); a != 0 {
+		t.Fatal("avatar was cropped")
 	}
 	f.request(t, "GET", "/api/v1/users/"+peer+"/avatar", bob, nil, 404)
 	f.sendAvatar(t, alice, []byte("plain text"), 415)
@@ -201,8 +183,8 @@ func TestAvatarLifecycle(t *testing.T) {
 	if err := png.Encode(&tooMany, image.NewGray(image.Rect(0, 0, 1001, 1000))); err != nil {
 		t.Fatal(err)
 	}
-	f.sendAvatar(t, alice, tooMany.Bytes(), 413)
-	f.readAvatar(t, alice, path, 120)
+	f.sendAvatar(t, alice, tooMany.Bytes(), 422)
+	f.readAvatar(t, alice, path, src.Bytes())
 	if got := f.request(t, "PATCH", "/api/v1/users/me", alice, object{"displayName": "alice2"}, 200); got["avatarUrl"] != path {
 		t.Fatal(got)
 	}
@@ -219,7 +201,7 @@ func TestAvatarLifecycle(t *testing.T) {
 	f.decide(t, bob, direct, "accept", 200)
 	f.close()
 	f = withStorage(t, dir, "next")
-	f.readAvatar(t, bob, path, 120)
+	f.readAvatar(t, bob, path, src.Bytes())
 	check := func(avatar any) {
 		t.Helper()
 		actual := []any{
@@ -237,7 +219,7 @@ func TestAvatarLifecycle(t *testing.T) {
 	check(path)
 	watch := f.socket(t, bob)
 	var next bytes.Buffer
-	if err := jpeg.Encode(&next, image.NewGray(image.Rect(0, 0, 40, 80)), nil); err != nil {
+	if err := jpeg.Encode(&next, image.NewGray(image.Rect(0, 0, 512, 512)), nil); err != nil {
 		t.Fatal(err)
 	}
 	version := f.sendAvatar(t, alice, next.Bytes(), 200)["avatarUrl"].(string)
@@ -253,8 +235,8 @@ func TestAvatarLifecycle(t *testing.T) {
 		t.Fatal(changed)
 	}
 	f.request(t, "GET", path, bob, nil, 404)
-	f.readAvatar(t, bob, version, 40)
-	f.readAvatar(t, bob, url, 40)
+	f.readAvatar(t, bob, version, next.Bytes())
+	f.readAvatar(t, bob, url, next.Bytes())
 	check(version)
 	for range 2 {
 		f.request(t, "DELETE", myAvatar, alice, nil, 200)

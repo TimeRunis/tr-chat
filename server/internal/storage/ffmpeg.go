@@ -39,7 +39,7 @@ func (l local) thumbnail(ctx context.Context, ref Ref, size int64, mediaType str
 		return nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(out, int64(cfg.MaxBytes)+1))
-	if err != nil || len(data) > cfg.MaxBytes {
+	if err != nil || Size(len(data)) > cfg.MaxBytes {
 		_ = cmd.Process.Kill()
 	}
 	waitErr := cmd.Wait()
@@ -50,7 +50,7 @@ func (l local) thumbnail(ctx context.Context, ref Ref, size int64, mediaType str
 		return nil, err
 	}
 	var exit *exec.ExitError
-	if errors.As(waitErr, &exit) || len(data) > cfg.MaxBytes || !bytes.HasSuffix(data, []byte{0xff, 0xd9}) {
+	if errors.As(waitErr, &exit) || Size(len(data)) > cfg.MaxBytes || !bytes.HasSuffix(data, []byte{0xff, 0xd9}) {
 		return nil, ErrNoThumbnail
 	}
 	return data, waitErr

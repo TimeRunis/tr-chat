@@ -15,9 +15,10 @@ import (
 
 type Config struct {
 	Default        string             `json:"default"`
-	MaxBytes       int64              `json:"maxBytes"`
-	UserQuotaBytes int64              `json:"userQuotaBytes"`
+	MaxBytes       Size               `json:"maxBytes"`
+	UserQuotaBytes Size               `json:"userQuotaBytes"`
 	MaxTransfers   int                `json:"maxTransfers"`
+	ResumeTTL      string             `json:"resumeTTL"`
 	ReadyTTL       string             `json:"readyTTL"`
 	Timeout        string             `json:"timeout"`
 	Paths          PathConfig         `json:"paths"`
@@ -27,14 +28,16 @@ type Config struct {
 }
 
 type Backend struct {
-	Type      string `json:"type"`
-	Directory string `json:"directory,omitempty"`
-	Tenant    string `json:"tenantId,omitempty"`
-	Client    string `json:"clientId,omitempty"`
-	Secret    string `json:"clientSecret,omitempty"`
-	SecretEnv string `json:"clientSecretEnv,omitempty"`
-	Drive     string `json:"driveId,omitempty"`
-	Folder    string `json:"folderId,omitempty"`
+	Type      string         `json:"type"`
+	Upload    TransferPolicy `json:"upload"`
+	Download  TransferPolicy `json:"download"`
+	Directory string         `json:"directory,omitempty"`
+	Tenant    string         `json:"tenantId,omitempty"`
+	Client    string         `json:"clientId,omitempty"`
+	Secret    string         `json:"clientSecret,omitempty"`
+	SecretEnv string         `json:"clientSecretEnv,omitempty"`
+	Drive     string         `json:"driveId,omitempty"`
+	Folder    string         `json:"folderId,omitempty"`
 }
 
 // Ref is persisted in private object_ref columns. Key is always generated
@@ -43,6 +46,11 @@ type Ref struct {
 	Key  string `json:"key"`
 	Item string `json:"item,omitempty"`
 	ETag string `json:"etag,omitempty"`
+	// These fields exist only while an upload is pending.
+	ProxyID      string         `json:"proxyId,omitempty"`
+	Offset       int64          `json:"offset,omitempty"`
+	DetectedType string         `json:"detectedType,omitempty"`
+	Session      *UploadSession `json:"session,omitempty"`
 }
 
 type Driver interface {
@@ -52,21 +60,22 @@ type Driver interface {
 }
 
 type Target struct {
-	ID, Name, Kind string
-	Driver         Driver
-	configErr      error
+	ID, Name, Kind   string
+	Upload, Download TransferPolicy
+	Driver           Driver
+	configErr        error
 }
 
 type Stores struct {
-	Default         Target
-	Targets         map[string]Target
-	MaxBytes, Quota int64
-	TTL, Timeout    time.Duration
-	slots           chan struct{}
-	Avatars         AvatarConfig
-	avatarSlots     chan struct{}
-	paths           objectPaths
-	thumbnails      *thumbnailCache
+	Default                 Target
+	Targets                 map[string]Target
+	MaxBytes, Quota         int64
+	TTL, Timeout, ResumeTTL time.Duration
+	slots                   chan struct{}
+	Avatars                 AvatarConfig
+	avatarSlots             chan struct{}
+	paths                   objectPaths
+	thumbnails              *thumbnailCache
 }
 
 func (s *Stores) Acquire() bool {
@@ -80,6 +89,32 @@ func (s *Stores) Acquire() bool {
 
 func (s *Stores) Release() { <-s.slots }
 
+func (b Backend) policies(id string) (Target, error) {
+	t := Target{Name: id, Kind: b.Type, Upload: b.Upload, Download: b.Download}
+	if err := t.Upload.resolve(b.Type); err != nil {
+		return Target{}, fmt.Errorf("files.backends.%s.upload: %w", id, err)
+	}
+	if err := t.Download.resolve(b.Type); err != nil {
+		return Target{}, fmt.Errorf("files.backends.%s.download: %w", id, err)
+	}
+	return t, nil
+}
+
+// Validate transfer settings before opening the database or creating directories.
+func (cfg Config) ValidateTransfers() error {
+	if cfg.ResumeTTL != "" {
+		if ttl, err := time.ParseDuration(cfg.ResumeTTL); err != nil || ttl < time.Second {
+			return errors.New("files.resumeTTL 至少 1 秒")
+		}
+	}
+	for id, b := range cfg.Backends {
+		if _, err := b.policies(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func New(cfg Config, dir string) (*Stores, error) {
 	ttl, e1 := time.ParseDuration(cfg.ReadyTTL)
 	timeout, e2 := time.ParseDuration(cfg.Timeout)
@@ -92,10 +127,17 @@ func New(cfg Config, dir string) (*Stores, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Stores{Targets: map[string]Target{}, MaxBytes: cfg.MaxBytes, Quota: cfg.UserQuotaBytes, TTL: ttl, Timeout: timeout, slots: make(chan struct{}, cfg.MaxTransfers), paths: paths}
+	s := &Stores{Targets: map[string]Target{}, MaxBytes: int64(cfg.MaxBytes), Quota: int64(cfg.UserQuotaBytes), TTL: ttl, Timeout: timeout, slots: make(chan struct{}, cfg.MaxTransfers), paths: paths}
+	s.ResumeTTL = ttl
+	if cfg.ResumeTTL != "" {
+		s.ResumeTTL, err = time.ParseDuration(cfg.ResumeTTL)
+		if err != nil || s.ResumeTTL < time.Second {
+			return nil, errors.New("files.resumeTTL 至少 1 秒")
+		}
+	}
 	a := cfg.Avatars
-	if a.MaxBytes < 1 || a.MaxBytes > 32<<20 || a.MaxPixels < 1 || a.MaxPixels > 64_000_000 || a.MaxEdge < 1 || a.MaxEdge > 1024 || a.MaxConcurrent < 1 || a.MaxConcurrent > 16 {
-		return nil, errors.New("请检查 files.avatars 的大小、像素、尺寸和并发配置")
+	if a.MaxBytes < 1 || a.MaxBytes > 32<<20 || a.MaxConcurrent < 1 || a.MaxConcurrent > 16 {
+		return nil, errors.New("请检查 files.avatars 的大小和并发配置")
 	}
 	s.Avatars = a
 	s.avatarSlots = make(chan struct{}, a.MaxConcurrent)
@@ -110,7 +152,10 @@ func New(cfg Config, dir string) (*Stores, error) {
 		if strings.TrimSpace(id) == "" {
 			return nil, errors.New("存储配置名不能为空")
 		}
-		t := Target{Name: id, Kind: b.Type}
+		t, err := b.policies(id)
+		if err != nil {
+			return nil, err
+		}
 		var location string
 		switch b.Type {
 		case "local":

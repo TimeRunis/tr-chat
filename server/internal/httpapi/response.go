@@ -12,6 +12,7 @@ import (
 	"github.com/TimeRunis/tr-chat/server/internal/group"
 	"github.com/TimeRunis/tr-chat/server/internal/media"
 	"github.com/TimeRunis/tr-chat/server/internal/message"
+	"github.com/TimeRunis/tr-chat/server/internal/storage"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 )
 
@@ -49,12 +50,21 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 401, "SESSION_EXPIRED", "请重新登录")
 	case errors.Is(err, core.ErrMember):
 		problem(w, 403, "MEMBERSHIP_INVALID", "会话成员身份无效")
+	case errors.Is(err, core.ErrReadOnly):
+		problem(w, 403, "CONVERSATION_READ_ONLY", "私聊已转为只读，重新添加好友后才能继续聊天")
 	case errors.Is(err, group.ErrForbidden):
 		problem(w, 403, "GROUP_FORBIDDEN", "没有该群管理权限")
 	case errors.Is(err, core.ErrNotFound):
 		problem(w, 404, "NOT_FOUND", "资源不可见")
 	case errors.Is(err, media.ErrQuota):
 		problem(w, 413, "FILE_QUOTA", "附件总量超出用户配额")
+	case errors.Is(err, media.ErrTooLarge):
+		problem(w, 413, "FILE_TOO_LARGE", "附件过大")
+	case errors.Is(err, media.ErrOffset):
+		problem(w, 409, "UPLOAD_OFFSET_MISMATCH", "请用原上传编号重新获取已确认的偏移量")
+	case errors.Is(err, storage.ErrPending):
+		w.Header().Set("Retry-After", "2")
+		problem(w, 409, "UPLOAD_PENDING", "文件或图片尺寸尚未就绪，请稍后重新确认")
 	case errors.Is(err, media.ErrStorage):
 		problem(w, 503, "STORAGE_UNAVAILABLE", "附件存储暂时不可用")
 	case errors.Is(err, message.ErrFile):

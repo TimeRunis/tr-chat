@@ -41,6 +41,7 @@ type Progress struct {
 	Role          string         `json:"role,omitempty"`
 	Title         string         `json:"title,omitempty"`
 	Membership    string         `json:"membershipId"`
+	ReadOnly      bool           `json:"readOnly"`
 	Visible       int64          `json:"visibleFromSeq,string"`
 	Latest        int64          `json:"latestSeq,string"`
 	LatestChange  int64          `json:"latestChangeSeq,string"`
@@ -82,6 +83,7 @@ func (s *Service) Sync(ctx context.Context, uid, cursor, limit int64) (core.Page
 	items := make([]Progress, len(rows))
 	for i, r := range rows {
 		p := progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.LatestChangeSeq, r.ReadSeq, r.SentCount, r.SentAtRead, r.RecalledUnread)
+		p.ReadOnly = r.ReadOnly
 		if r.Kind == "group" {
 			p.setGroup(r.Title.String, r.Role, r.JoinPolicy, r.HistoryLimit, r.GroupAvatarID)
 		}
@@ -109,6 +111,7 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 	items := make([]Summary, len(rows))
 	for i, r := range rows {
 		p := progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.LatestChangeSeq, r.ReadSeq, r.SentCount, r.SentAtRead, r.RecalledUnread)
+		p.ReadOnly = r.ReadOnly
 		item := Summary{Progress: p, Kind: r.Kind, ActiveAt: time.UnixMilli(r.LastActivityAt).UTC()}
 		if r.Kind == "group" {
 			item.setGroup(r.DisplayName, r.Role, r.JoinPolicy, r.HistoryLimit, r.GroupAvatarID)

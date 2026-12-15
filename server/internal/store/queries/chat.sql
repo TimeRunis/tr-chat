@@ -12,16 +12,16 @@ SELECT id FROM conversation WHERE direct_key=?;
 SELECT display_name FROM chat_user WHERE id=? AND status='active';
 
 -- name: Member :one
-SELECT membership_id, visible_from_seq FROM conversation_member WHERE conversation_id=? AND user_id=? AND active=1;
+SELECT membership_id,visible_from_seq,read_only FROM conversation_member WHERE conversation_id=? AND user_id=? AND active=1;
 
 -- name: ConversationRows :many
-SELECT c.id,c.kind,c.latest_seq,c.latest_change_seq,c.last_activity_at,c.history_limit,c.join_policy,m.membership_id,m.visible_from_seq,m.role,
+SELECT c.id,c.kind,c.latest_seq,c.latest_change_seq,c.last_activity_at,c.history_limit,c.join_policy,m.membership_id,m.visible_from_seq,m.role,m.read_only,
        m.read_seq,m.sent_count,m.sent_at_read,m.recalled_unread,coalesce(c.title,u.display_name,'') AS display_name,
        u.id AS peer_id,a.id AS avatar_id,g.id AS group_avatar_id,
        msg.id AS last_id, msg.sender_id, msg.client_message_id, msg.body, msg.created_at, msg.file_id,
        msg.kind AS last_kind, msg.change_seq, msg.edited_at, msg.recalled_at, msg.recalled_by
 FROM member_progress m JOIN conversation c ON m.conversation_id=c.id
-LEFT JOIN conversation_member peer ON c.kind='direct' AND peer.conversation_id=c.id AND peer.user_id!=m.user_id AND peer.active=1
+LEFT JOIN conversation_member peer ON c.kind='direct' AND peer.conversation_id=c.id AND peer.user_id!=m.user_id
 LEFT JOIN chat_user u ON u.id=peer.user_id
 LEFT JOIN avatar a ON a.user_id=u.id AND a.state='current' AND a.conversation_id IS NULL
 LEFT JOIN avatar g ON g.conversation_id=c.id AND g.state='current'
@@ -32,7 +32,7 @@ AND (c.last_activity_at,c.id)<(sqlc.arg(cursor_time),sqlc.arg(cursor_id))
 ORDER BY c.last_activity_at DESC,c.id DESC LIMIT sqlc.arg(page_size);
 
 -- name: Progress :many
-SELECT c.id,c.latest_seq,c.latest_change_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,m.recalled_unread,c.kind,c.title,c.history_limit,c.join_policy,m.role,g.id AS group_avatar_id
+SELECT c.id,c.latest_seq,c.latest_change_seq,m.membership_id,m.visible_from_seq,m.read_seq,m.sent_count,m.sent_at_read,m.recalled_unread,c.kind,c.title,c.history_limit,c.join_policy,m.role,m.read_only,g.id AS group_avatar_id
 FROM member_progress m JOIN conversation c ON m.conversation_id=c.id
 LEFT JOIN avatar g ON g.conversation_id=c.id AND g.state='current'
 WHERE m.user_id=? AND m.active=1 AND m.conversation_id>? AND c.dissolved_at IS NULL
@@ -68,7 +68,7 @@ INSERT INTO outbox_event(event_type,resource_id,available_at,created_at)
 VALUES (?,?,?,?);
 
 -- name: ReadState :one
-SELECT c.latest_seq,m.membership_id,m.read_seq,m.sent_count,m.sent_at_read,m.recalled_unread
+SELECT c.latest_seq,m.membership_id,m.read_seq,m.sent_count,m.sent_at_read,m.recalled_unread,m.read_only
 FROM member_progress m JOIN conversation c ON m.conversation_id=c.id
 WHERE m.conversation_id=? AND m.user_id=? AND m.active=1;
 

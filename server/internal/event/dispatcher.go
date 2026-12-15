@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/message"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
@@ -71,6 +72,10 @@ func (s *Dispatcher) dispatchBatch(ctx context.Context, notify Notify) (bool, er
 
 func (s *Dispatcher) dispatchMessage(ctx context.Context, e query.PendingRow, notify Notify) error {
 	m, err := s.db.Read.ByID(ctx, e.ResourceID)
+	// A direct deletion may have committed after Pending loaded this batch.
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -88,6 +93,9 @@ func (s *Dispatcher) dispatchMessage(ctx context.Context, e query.PendingRow, no
 	}
 	msg := message.FromRow(m)
 	if err := s.messages.PopulateFiles(ctx, []*message.Message{&msg}); err != nil {
+		if errors.Is(err, core.ErrNotFound) {
+			return nil
+		}
 		return err
 	}
 	if msg.RecalledAt != nil && e.EventType != "message.recalled" {
@@ -123,15 +131,20 @@ func (s *Dispatcher) dispatchPersonal(ctx context.Context, e query.PendingRow, n
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		active := err == nil && state.MembershipID == e.MembershipID.String
+		// Never turn a delayed read-only refresh into a removal after rejoining.
+		if err == nil && state.MembershipID != e.MembershipID.String {
+			return nil
+		}
+		active := err == nil
 		if e.EventType == "conversation.changed" {
 			data = struct {
 				ID         int64  `json:"conversationId,string"`
 				Membership string `json:"membershipId"`
 				Active     bool   `json:"active"`
-			}{e.ResourceID, e.MembershipID.String, active}
+				ReadOnly   bool   `json:"readOnly,omitempty"`
+			}{e.ResourceID, e.MembershipID.String, active, active && state.ReadOnly}
 		} else {
-			if !active {
+			if !active || state.ReadOnly {
 				return nil
 			}
 			data = message.NewReceipt(e.ResourceID, state)

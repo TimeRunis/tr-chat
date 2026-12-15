@@ -12,7 +12,7 @@ import (
 
 // CheckStartup runs once in an app worker. A failed probe never changes the upload target.
 func (s *Stores) CheckStartup(ctx context.Context, log *slog.Logger) {
-	log.Info("新上传文件和头像的默认存储", "backend", s.Default.Name, "type", s.Default.Kind)
+	log.Info("新上传文件和头像的默认存储", "backend", s.Default.Name, "type", s.Default.Kind, "upload", s.Default.Upload.Mode, "download", s.Default.Download.Mode)
 	checked := false
 	check := func(target Target) {
 		if target.configErr != nil {

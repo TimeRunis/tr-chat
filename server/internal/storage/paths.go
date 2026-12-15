@@ -104,11 +104,11 @@ func validDirectory(dir string) bool {
 	return true
 }
 
-func (s *Stores) AvatarKey(uid, cid int64, at time.Time) (string, error) {
+func (s *Stores) AvatarKey(uid, cid int64, mediaType string, at time.Time) (string, error) {
 	if cid > 0 {
-		return s.objectKey("groupAvatar", "image/png", uid, cid, at)
+		return s.objectKey("groupAvatar", mediaType, uid, cid, at)
 	}
-	return s.objectKey("avatar", "image/png", uid, 0, at)
+	return s.objectKey("avatar", mediaType, uid, 0, at)
 }
 
 func (s *Stores) AttachmentKey(mediaType string, uid, cid int64, at time.Time) (string, error) {

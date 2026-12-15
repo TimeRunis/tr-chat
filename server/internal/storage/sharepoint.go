@@ -50,46 +50,33 @@ func (g *graph) Put(ctx context.Context, key string, src io.ReaderAt, size int64
 		return Ref{}, err
 	}
 	endpoint := g.byPath(key)
-	if size <= chunkSize {
+	if size <= ChunkSize {
 		res, err := g.request(ctx, "PUT", endpoint+":/content", true, src, 0, size, 0)
 		if err != nil {
 			return Ref{}, err
 		}
 		return result(res, key, size)
 	}
-	payload := strings.NewReader(`{"item":{"@microsoft.graph.conflictBehavior":"fail"}}`)
-	res, err := g.request(ctx, "POST", endpoint+":/createUploadSession", true, payload, 0, payload.Size(), 0)
+	session, err := g.createSession(ctx, key)
 	if err != nil {
 		return Ref{}, err
 	}
-	var session struct {
-		URL string `json:"uploadUrl"`
+	ref, err := g.sendParts(ctx, key, session.URL, src, 0, size)
+	if err != nil {
+		g.Cancel(session)
 	}
-	err = decodeResponse(res, &session)
-	res.Body.Close()
-	if err != nil || res.StatusCode != 200 || session.URL == "" {
-		return Ref{}, fmt.Errorf("createUploadSession failed (HTTP %d)", res.StatusCode)
-	}
-	complete := false
-	defer func() {
-		if !complete {
-			clean, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if resp, e := g.request(clean, "DELETE", session.URL, false, nil, 0, 0, 0); e == nil {
-				resp.Body.Close()
-			}
-		}
-	}()
-	for pos := int64(0); pos < size; {
-		n := min(chunkSize, size-pos)
-		part, err := g.request(ctx, "PUT", session.URL, false, src, pos, n, size)
+	return ref, err
+}
+
+func (g *graph) sendParts(ctx context.Context, key, uploadURL string, src io.ReaderAt, pos, size int64) (Ref, error) {
+	for pos < size {
+		n := min(ChunkSize, size-pos)
+		part, err := g.request(ctx, "PUT", uploadURL, false, src, pos, n, size)
 		if err != nil {
 			return Ref{}, err
 		}
 		if part.StatusCode != 202 {
-			ret, err := result(part, key, size)
-			complete = err == nil
-			return ret, err
+			return result(part, key, size)
 		}
 		var progress driveItem
 		err = decodeResponse(part, &progress)
@@ -108,16 +95,20 @@ func (g *graph) Put(ctx context.Context, key string, src io.ReaderAt, size int64
 }
 
 func (g *graph) content(ctx context.Context, ref Ref, suffix string) (*http.Response, error) {
+	return g.readContent(ctx, ref, suffix, 0, 0)
+}
+
+func (g *graph) readContent(ctx context.Context, ref Ref, suffix string, start, length int64) (*http.Response, error) {
 	if !validGraphKey(ref.Key) || ref.Item == "" {
 		return nil, os.ErrInvalid
 	}
-	res, err := g.request(ctx, "GET", g.item(ref)+suffix, true, nil, 0, 0, 0)
+	res, err := g.request(ctx, "GET", g.item(ref)+suffix, true, nil, start, length, 0)
 	if err != nil {
 		return nil, err
 	}
 	if res.StatusCode == 302 || res.StatusCode == 307 {
 		res.Body.Close()
-		res, err = g.request(ctx, "GET", res.Header.Get("Location"), false, nil, 0, 0, 0)
+		res, err = g.request(ctx, "GET", res.Header.Get("Location"), false, nil, start, length, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -161,6 +152,17 @@ func (g *graph) thumbnail(ctx context.Context, ref Ref, _ int64, _ string, cfg T
 func (g *graph) Delete(ctx context.Context, ref Ref) error {
 	if !validGraphKey(ref.Key) {
 		return os.ErrInvalid
+	}
+	if ref.Session != nil {
+		// Uploads may extend their expiry while transferring. Cancel before deleting by path.
+		resp, err := g.request(ctx, "DELETE", ref.Session.URL, false, nil, 0, 0, 0)
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 204 && resp.StatusCode != 404 && resp.StatusCode != 410 && !(time.Now().After(ref.Session.ExpiresAt) && (resp.StatusCode == 401 || resp.StatusCode == 403)) {
+			return fmt.Errorf("SharePoint cancel upload failed (HTTP %d)", resp.StatusCode)
+		}
 	}
 	res, err := g.request(ctx, "DELETE", g.item(ref), true, nil, 0, 0, 0)
 	if err != nil {

@@ -121,7 +121,7 @@ func (p *waitingProvider) thumbnail(ctx context.Context, _ Ref, _ int64, _ strin
 func TestThumbnailCache(t *testing.T) {
 	p := &waitingProvider{release: make(chan struct{}), data: previewPNG(t)}
 	cfg := thumbnailOptions()
-	cfg.CacheBytes = int64(len(p.data) * 2)
+	cfg.CacheBytes = Size(len(p.data) * 2)
 	s := thumbnailStores(t, cfg)
 	load := func(ctx context.Context, key string) error {
 		_, err := s.Thumbnail(ctx, p, Ref{Key: key}, 10, "image/png")
