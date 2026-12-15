@@ -52,3 +52,30 @@ func (s *Service) History(ctx context.Context, uid, cid, before, after, limit in
 	}
 	return out, s.PopulateFiles(ctx, files)
 }
+
+// Changes returns only the current version of a changed message, never old content.
+func (s *Service) Changes(ctx context.Context, uid, cid, after, limit int64) (core.Page[Message], error) {
+	var out core.Page[Message]
+	if cid < 1 || after < 0 || !core.ValidLimit(limit) {
+		return out, core.ErrInvalid
+	}
+	member, err := s.db.Read.Member(ctx, query.MemberParams{ConversationID: cid, UserID: uid})
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, core.ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	rows, err := s.db.Read.MessageChanges(ctx, query.MessageChangesParams{
+		Cid: cid, StartSeq: member.VisibleFromSeq, ViewerMembership: member.MembershipID,
+		AfterChange: after, PageSize: limit + 1,
+	})
+	if err != nil {
+		return out, err
+	}
+	items := make([]Message, len(rows))
+	for i, row := range rows {
+		items[i] = FromRow(row)
+	}
+	return core.TrimPage(items, limit, func(m Message) string { return strconv.FormatInt(m.ChangeSeq, 10) }), nil
+}

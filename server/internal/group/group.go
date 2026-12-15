@@ -15,6 +15,7 @@ import (
 
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 )
@@ -122,7 +123,7 @@ func (s *Service) CreateGroup(ctx context.Context, uid int64, requestID, name st
 		if err != nil {
 			return err
 		}
-		if _, err := conversation.Join(ctx, q, cid, uid, 0, 1, Owner); err != nil {
+		if _, err := conversation.Join(ctx, q, cid, uid, 0, 1, role.Owner); err != nil {
 			return err
 		}
 		for _, id := range group.members {

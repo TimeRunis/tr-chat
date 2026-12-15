@@ -19,7 +19,7 @@ type Receipt struct {
 }
 
 func NewReceipt(cid int64, r query.ReadStateRow) Receipt {
-	return Receipt{cid, r.MembershipID, r.ReadSeq, Unread(r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead)}
+	return Receipt{cid, r.MembershipID, r.ReadSeq, Unread(r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead, r.RecalledUnread)}
 }
 
 func (s *Service) MarkRead(ctx context.Context, uid, cid int64, membership string, seq int64) (Receipt, error) {
@@ -58,6 +58,12 @@ func (s *Service) MarkRead(ctx context.Context, uid, cid int64, membership strin
 		if err != nil {
 			return err
 		}
+		if state.RecalledUnread > 0 {
+			state, err = q.ReadState(ctx, query.ReadStateParams{ConversationID: cid, UserID: uid})
+			if err != nil {
+				return err
+			}
+		}
 		out = NewReceipt(cid, state)
 		now := time.Now().UnixMilli()
 		return q.EnqueueRead(ctx, query.EnqueueReadParams{
@@ -68,4 +74,6 @@ func (s *Service) MarkRead(ctx context.Context, uid, cid int64, membership strin
 	return out, err
 }
 
-func Unread(latest, read, sent, atRead int64) int64 { return latest - read - (sent - atRead) }
+func Unread(latest, read, sent, atRead, recalled int64) int64 {
+	return latest - read - (sent - atRead) - recalled
+}

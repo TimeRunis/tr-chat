@@ -26,26 +26,40 @@ func New(db *store.DB) *Service {
 }
 
 type Message struct {
-	ID             int64     `json:"messageId,string"`
-	ConversationID int64     `json:"conversationId,string"`
-	Seq            int64     `json:"seq,string"`
-	SenderID       int64     `json:"senderId,string"`
-	ClientID       string    `json:"clientMessageId"`
-	Type           string    `json:"type"`
-	Text           string    `json:"text"`
-	File           *File     `json:"file"`
-	CreatedAt      time.Time `json:"createdAt"`
+	ID             int64      `json:"messageId,string"`
+	ConversationID int64      `json:"conversationId,string"`
+	Seq            int64      `json:"seq,string"`
+	SenderID       int64      `json:"senderId,string"`
+	ClientID       string     `json:"clientMessageId"`
+	Type           string     `json:"type"`
+	Text           string     `json:"text"`
+	File           *File      `json:"file"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	ChangeSeq      int64      `json:"changeSeq,string"`
+	EditedAt       *time.Time `json:"editedAt,omitempty"`
+	RecalledAt     *time.Time `json:"recalledAt,omitempty"`
+	RecalledBy     int64      `json:"recalledBy,string,omitempty"`
 }
 
 func FromRow(m query.Message) Message {
-	var file *File
+	msg := Message{
+		ID: m.ID, ConversationID: m.ConversationID, Seq: m.Seq, SenderID: m.SenderID,
+		ClientID: m.ClientMessageID, Type: m.Kind, CreatedAt: time.UnixMilli(m.CreatedAt).UTC(), ChangeSeq: m.ChangeSeq,
+	}
+	if m.RecalledAt.Valid {
+		at := time.UnixMilli(m.RecalledAt.Int64).UTC()
+		msg.Type, msg.RecalledAt, msg.RecalledBy = "recalled", &at, m.RecalledBy.Int64
+		return msg
+	}
+	if m.EditedAt.Valid {
+		at := time.UnixMilli(m.EditedAt.Int64).UTC()
+		msg.EditedAt = &at
+	}
+	msg.Text = m.Body.String
 	if m.FileID.Valid {
-		file = &File{ID: m.FileID.Int64}
+		msg.File = &File{ID: m.FileID.Int64}
 	}
-	return Message{
-		File: file, ID: m.ID, ConversationID: m.ConversationID, Seq: m.Seq, SenderID: m.SenderID,
-		ClientID: m.ClientMessageID, Type: m.Kind, Text: m.Body.String, CreatedAt: time.UnixMilli(m.CreatedAt).UTC(),
-	}
+	return msg
 }
 
 type MessageRequest struct {
@@ -70,10 +84,14 @@ func (r MessageRequest) digest(cid int64) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func validBody(text string) bool {
+	return len(text) <= 16384 && strings.TrimSpace(text) != "" && utf8.ValidString(text)
+}
+
 func (s *Service) Send(ctx context.Context, uid, cid int64, r MessageRequest) (Message, error) {
 	fileID, _ := strconv.ParseInt(r.FileID, 10, 64)
 	validFile := r.Type == "file" && r.Text == "" && fileID > 0 && strconv.FormatInt(fileID, 10) == r.FileID
-	validText := r.Type == "text" && r.FileID == "" && strings.TrimSpace(r.Text) != "" && utf8.ValidString(r.Text) && len(r.Text) <= 16384
+	validText := r.Type == "text" && r.FileID == "" && validBody(r.Text)
 	if !core.ValidUUID(r.ClientID) || !core.ValidUUID(r.Membership) || !validFile && !validText {
 		return Message{}, core.ErrInvalid
 	}
@@ -126,7 +144,7 @@ func (s *Service) Send(ctx context.Context, uid, cid int64, r MessageRequest) (M
 		if err != nil {
 			return err
 		}
-		return q.EnqueueMessage(ctx, query.EnqueueMessageParams{ResourceID: m.ID, AvailableAt: now, CreatedAt: now})
+		return q.EnqueueMessage(ctx, query.EnqueueMessageParams{EventType: "message.created", ResourceID: m.ID, AvailableAt: now, CreatedAt: now})
 	})
 	if err != nil {
 		return Message{}, err

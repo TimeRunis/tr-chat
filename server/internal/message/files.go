@@ -34,12 +34,22 @@ func (s *Service) PopulateFiles(ctx context.Context, messages []*Message) error 
 		files[r.ID] = &File{r.ID, r.OriginalName, r.ByteSize.Int64, r.MediaType}
 	}
 	for _, m := range messages {
-		if m.File != nil {
-			m.File = files[m.File.ID]
-			if m.File == nil {
-				return ErrFile
-			}
+		if m.File == nil {
+			continue
 		}
+		if file := files[m.File.ID]; file != nil {
+			m.File = file
+			continue
+		}
+		// A recall can commit between reading a page and loading its attachments.
+		current, err := s.db.Read.ByID(ctx, m.ID)
+		if err != nil {
+			return err
+		}
+		if !current.RecalledAt.Valid {
+			return ErrFile
+		}
+		*m = FromRow(current)
 	}
 	return nil
 }

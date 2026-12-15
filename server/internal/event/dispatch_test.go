@@ -46,13 +46,15 @@ func TestPendingGroupMessagesSkipHistoricalDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send := func(text string) {
+	send := func(text string) message.Message {
 		t.Helper()
-		if _, err := messages.Send(ctx, owner, team.ID, message.MessageRequest{Membership: team.Membership, ClientID: uuid.NewString(), Type: "text", Text: text}); err != nil {
+		sent, err := messages.Send(ctx, owner, team.ID, message.MessageRequest{Membership: team.Membership, ClientID: uuid.NewString(), Type: "text", Text: text})
+		if err != nil {
 			t.Fatal(err)
 		}
+		return sent
 	}
-	send("before joining")
+	first := send("before joining")
 	inbox, err := conversations.Invitations(ctx, guest, 0, 1)
 	if err != nil || len(inbox.Items) != 1 {
 		t.Fatal(inbox, err)
@@ -74,14 +76,37 @@ func TestPendingGroupMessagesSkipHistoricalDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	send("live")
+	if _, err := messages.Edit(ctx, owner, team.ID, first.ID, message.EditRequest{Membership: team.Membership, Text: "updated history"}); err != nil {
+		t.Fatal(err)
+	}
 	history, err := messages.History(ctx, guest, team.ID, 0, -1, 10)
 	if err != nil || len(history.Items) != 3 {
 		t.Fatal(history, err)
 	}
 	// Dispatch only after rejoining, so all three messages are pending.
-	var delivered int
+	var delivered, edited, recalled int
+	removed := send("never deliver")
+	if _, err := messages.Recall(ctx, owner, team.ID, removed.ID, team.Membership); err != nil {
+		t.Fatal(err)
+	}
 	_, err = dispatcher.dispatchBatch(ctx, func(device, _ int64, kind string, _ time.Time, data any) {
-		if kind != "message.created" {
+		switch kind {
+		case "message.edited":
+			msg := data.(map[string]any)["message"].(message.Message)
+			if msg.ID != first.ID || msg.Text != "updated history" {
+				t.Fatal(msg)
+			}
+			edited++
+			return
+		case "message.recalled":
+			msg := data.(map[string]any)["message"].(message.Message)
+			if msg.ID != removed.ID || msg.Text != "" || msg.Type != "recalled" {
+				t.Fatal(msg)
+			}
+			recalled++
+			return
+		case "message.created":
+		default:
 			return
 		}
 		payload := data.(map[string]any)
@@ -90,8 +115,8 @@ func TestPendingGroupMessagesSkipHistoricalDelivery(t *testing.T) {
 		}
 		delivered++
 	})
-	if err != nil || delivered != 1 {
-		t.Fatal(delivered, err)
+	if err != nil || delivered != 1 || edited != 1 || recalled != 1 {
+		t.Fatal(delivered, edited, recalled, err)
 	}
 }
 

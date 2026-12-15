@@ -68,4 +68,8 @@ type Message struct {
 	Body            sql.NullString
 	FileID          sql.NullInt64
 	CreatedAt       int64
+	ChangeSeq       int64
+	EditedAt        sql.NullInt64
+	RecalledAt      sql.NullInt64
+	RecalledBy      sql.NullInt64
 }

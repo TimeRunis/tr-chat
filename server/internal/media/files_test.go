@@ -104,6 +104,30 @@ func TestCleanupAndMembershipChangeDuringUpload(t *testing.T) {
 	if err != nil || status.State != "deleted" {
 		t.Fatal("expected deleted", status, err)
 	}
+	stores.TTL = time.Hour
+	in.ClientID = uuid.NewString()
+	upload, err := files.Upload(ctx, uid, team.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := messages.Send(ctx, uid, team.ID, message.MessageRequest{
+		Membership: in.Membership, ClientID: uuid.NewString(), Type: "file", FileID: strconv.FormatInt(upload.ID, 10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = messages.Recall(ctx, uid, team.ID, sent.ID, in.Membership); err != nil {
+		t.Fatal(err)
+	}
+	if more, err := files.cleanOne(ctx); err != nil || !more {
+		t.Fatal("recall did not schedule deletion", more, err)
+	}
+	if err := messages.PopulateFiles(ctx, []*message.Message{&sent}); err != nil || sent.File != nil || sent.Type != "recalled" {
+		t.Fatal("stale file reference after recall", err)
+	}
+	if used, err := db.Read.StorageUsage(ctx, uid); err != nil || used != 0 {
+		t.Fatal("quota not released", used, err)
+	}
 	paused := pausedStorage{stores.Default.Driver, make(chan struct{}), make(chan struct{})}
 	stores.Default.Driver = paused
 	in.ClientID = uuid.NewString()

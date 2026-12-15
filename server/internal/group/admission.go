@@ -9,6 +9,7 @@ import (
 
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 	"github.com/TimeRunis/tr-chat/server/internal/user"
@@ -26,7 +27,7 @@ func admit(ctx context.Context, q *query.Queries, uid, cid, latest int64, limit 
 	if err := user.RequireActive(ctx, q, uid); err != nil {
 		return "", err
 	}
-	return conversation.Join(ctx, q, cid, uid, latest, groupHistoryStart(latest, limit), Member)
+	return conversation.Join(ctx, q, cid, uid, latest, groupHistoryStart(latest, limit), role.Member)
 }
 
 func (s *Service) JoinGroup(ctx context.Context, uid, cid int64, clientID, message string) (JoinRequest, error) {

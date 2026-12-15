@@ -15,6 +15,7 @@ import (
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/group"
+	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/invitation"
 	"github.com/TimeRunis/tr-chat/server/internal/message"
 	"github.com/TimeRunis/tr-chat/server/internal/storage"
@@ -182,7 +183,7 @@ func TestDemotedAdminCannotPublishGroupAvatar(t *testing.T) {
 		_, err := groups.SetRole(ctx, owner.ID, team.ID, admin.ID, team.Membership, role)
 		return err
 	}
-	if err := setRole(group.Admin); err != nil {
+	if err := setRole(role.Admin); err != nil {
 		t.Fatal(err)
 	}
 	upload := func(session auth.Session, membership string) (conversation.Summary, error) {
@@ -203,7 +204,7 @@ func TestDemotedAdminCannotPublishGroupAvatar(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	err = setRole(group.Member)
+	err = setRole(role.Member)
 	close(paused.proceed)
 	if uploadErr := <-done; err != nil || !errors.Is(uploadErr, group.ErrForbidden) {
 		t.Fatal("demotion and publication", err, uploadErr)

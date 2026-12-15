@@ -12,6 +12,7 @@ import (
 
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 	"github.com/TimeRunis/tr-chat/server/internal/user"
@@ -128,7 +129,7 @@ func (s *Service) PendingJoins(ctx context.Context, uid, cid, cursor, limit int6
 	if err != nil {
 		return page, err
 	}
-	if !canManage(actor.Role) {
+	if !role.CanManage(actor.Role) {
 		return page, ErrForbidden
 	}
 	rows, err := s.db.Read.PendingJoins(ctx, query.PendingJoinsParams{Uid: uid, Cid: cid, Cursor: cursor, PageSize: limit + 1})

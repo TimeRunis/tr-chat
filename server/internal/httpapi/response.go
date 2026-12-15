@@ -59,6 +59,12 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 503, "STORAGE_UNAVAILABLE", "附件存储暂时不可用")
 	case errors.Is(err, message.ErrFile):
 		problem(w, 409, "FILE_STATE_CONFLICT", "文件不可绑定、已过期或已使用")
+	case errors.Is(err, message.ErrForbidden):
+		problem(w, 403, "MESSAGE_FORBIDDEN", "无权修改这条消息")
+	case errors.Is(err, message.ErrNotEditable):
+		problem(w, 409, "MESSAGE_NOT_EDITABLE", "只可编辑未撤回的文本消息")
+	case errors.Is(err, message.ErrStale):
+		problem(w, 409, "MESSAGE_CHANGED", "消息已更新，请刷新后再编辑")
 	case errors.Is(err, core.ErrAlreadyMember):
 		problem(w, 409, "ALREADY_MEMBER", "该用户已在群内")
 	case errors.Is(err, group.ErrJoinPending):

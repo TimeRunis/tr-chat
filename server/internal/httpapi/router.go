@@ -99,6 +99,9 @@ func (a *API) Router() http.Handler {
 		}
 		r.Get("/conversations/{id}/messages", a.auth(a.history))
 		r.Post("/conversations/{id}/messages", a.auth(a.send))
+		r.Get("/conversations/{id}/messages/changes", a.auth(a.messageChanges))
+		r.Patch("/conversations/{id}/messages/{message}", a.auth(a.editMessage))
+		r.Post("/conversations/{id}/messages/{message}/recall", a.auth(a.recallMessage))
 		r.Put("/conversations/{id}/read", a.auth(a.read))
 	})
 	r.Get("/ws/v1", a.auth(a.connect))

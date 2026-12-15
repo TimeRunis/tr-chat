@@ -62,7 +62,9 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 优先级从高到低为命令行、环境变量、配置文件。显式指定的文件不存在、存在未知字段或有效配置值非法时会报错。使用 UTF-8 JSON。Windows 路径可写成 `"D:/ChatData"`。使用 `go run` 时建议指定持久配置文件，如 `go run ./cmd/tr-chat serve -config ./bin/config.json`，避免使用临时构建目录。
 
-**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v9，包括运行管理命令。升级前请停服并备份配置、数据库和已有的 `invite.key`。
+**数据目录**　文件中的相对路径从配置文件所在目录解析。命令行和环境变量中的相对路径沿用当前工作目录。默认配置会打开 `server/bin/data/chat.db`。如果旧库位于 `server/data`，请先把 `bin/config.json` 的 `dataDir` 改为 `"../data"`。所有命令应指向同一份数据，每份数据只允许一个服务进程。首次打开旧库会自动升级到 v10，包括运行管理命令。升级前请停服并备份配置、数据库和已有的 `invite.key`。v9 程序无法打开升级后的数据库。
+
+**v10 支持编辑和撤回消息**　原有消息的 `changeSeq` 从 `"0"` 开始，原消息编号、序号和已读位置保持不变。客户端还需同步既有消息的变更，详见[编辑与撤回消息](#编辑与撤回消息)。
 
 **v9 支持按群 ID 加入**　已有群升级后默认需要审批。群 ID 沿用群会话编号，原有邀请继续有效。从 v7 或 v8 升级时保留登录状态、头像和原附件。旧文件继续按原位置读取。从 v6 或更早版本升级时，缺少设备类型的登录会话会被撤销，需重新登录一次。请先让原生客户端在登录请求中提交 `deviceType`。账号、群聊、私聊、消息和已读进度保留。
 
@@ -92,11 +94,42 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 1. POST `/api/v1/session` 提交 account、password、deviceName、deviceType，可选 clientVersion。原生端把返回的 token 放入后续 HTTP 请求和 WebSocket 握手的 Authorization Bearer 头。凭证有效期为 7 天。
 2. 浏览器从同源 HTTPS 页面登录，使用 Secure、HttpOnly 会话 Cookie。登录或 GET `/api/v1/session` 返回的 csrfToken 需通过 X-CSRF-Token 头附在后续写请求中。DELETE 同一地址退出并断开该设备的连接。
-3. 连到 `/ws/v1`，收到 session.ready 后核对会话。服务器推送 message.created 与 read.updated。上行消息统一走 HTTP。
+3. 连到 `/ws/v1`，收到 session.ready 后核对会话。服务器推送 `message.created`、`message.edited`、`message.recalled` 与 `read.updated`。上行消息统一走 HTTP。
 4. GET `/api/v1/users?account=bob` 查找对方。POST `/api/v1/conversations` 提交 kind 为 direct、peerId 和 clientRequestId。首次申请待对方确认。只有建立会话后才有本人的 membershipId，详见下方邀请流程。
 5. POST `/api/v1/conversations/{id}/messages` 提交 membershipId、clientMessageId、type 为 text 和 text。正文最多 16 KiB。客户端请求编号采用小写标准 UUID，同一条消息重试沿用原编号。
 6. GET 同一地址取最新页。用 beforeSeq 向前翻页或 afterSeq 向后补齐。两种参数均不含边界，互斥。默认 30 条，上限 100 条。
 7. GET `/api/v1/conversations` 查看会话摘要，GET `/api/v1/sync/conversations` 核对进度。PUT `/api/v1/conversations/{id}/read` 提交 membershipId 和 readSeq。ID、序号和未读数在 JSON 中均为字符串。
+
+## 编辑与撤回消息
+
+私聊和群聊共用以下接口。路径前缀为 `/api/v1/conversations/{id}/messages`。`{messageId}` 使用服务端消息 ID，`membershipId` 使用操作者当前的加入 ID。
+
+| 操作 | 方法与后缀 | 参数 |
+| --- | --- | --- |
+| 编辑自己的文本 | `PATCH /{messageId}` | JSON 提交 `membershipId`、`text`，建议携带 `expectedChangeSeq` |
+| 撤回消息 | `POST /{messageId}/recall` | JSON 提交 `membershipId` |
+| 补拉变更 | `GET /changes?afterChangeSeq=0&limit=30` | 按变更序号升序返回，排除起点，`limit` 最多 100 |
+
+编辑请求示例
+
+```json
+{
+  "membershipId": "9fcb93fa-6e25-4dfc-8b3a-92ea9c0bf772",
+  "text": "改到周六下午三点见。",
+  "expectedChangeSeq": "0"
+}
+```
+
+- 只能处理当前可见的消息。本人可编辑自己的文本，或撤回自己的文本、图片、视频和文件。群主和管理员还可撤回普通成员的消息。按操作时的角色判断，其他管理人员的消息受保护。没有时间限制，任何人都不能编辑他人的消息。
+- 编辑和撤回成功都返回完整的最新消息，保留 `messageId`、`seq`、`senderId` 和 `createdAt`。编辑后返回 `editedAt`。正文不能全为空白，最多 16 KiB。附件不能替换，需要先撤回再重新发送。
+- 撤回后返回 `type: "recalled"`、`recalledAt`、`recalledBy`，`text` 为空字符串，`file` 为 `null`。历史保留占位，撤回的消息不计入未读数。撤回立即取消原件和缩略图的访问权限，已下载到其他设备的副本无法远程清除。
+- 重复提交相同正文或重复撤回不会增加变更序号。`expectedChangeSeq` 填该条消息的 `changeSeq`。如其他设备已改成不同内容，返回 409 / MESSAGE_CHANGED。省略时最后一次写入生效。编辑附件或已撤回消息返回 409 / MESSAGE_NOT_EDITABLE，越权返回 403 / MESSAGE_FORBIDDEN。
+
+### 多设备同步
+
+1. `latestSeq` 和 `afterSeq` 只用于新增消息。编辑和撤回不会改变原始序号或会话排序。每个会话另有独立递增的 `latestChangeSeq`，在会话摘要和 `/api/v1/sync/conversations` 中返回。
+2. 推送 `message.edited` 和 `message.recalled` 与 `message.created` 一样携带 `membershipId` 和 `message`。核对加入 ID 后，按 `messageId` 更新本地消息，只应用更新的 `changeSeq`。序号是十进制字符串，按数值比较。撤回时清除原内容和文件预览，并刷新会话摘要及群文件。
+3. 重连时记录此次同步返回的 `latestChangeSeq`，用上次完成补拉的序号请求 `/changes`，首次从 0 开始。`hasMore` 为真时，用 `nextCursor` 作为下一页的 `afterChangeSeq`。同一条消息只返回最新状态，受历史范围限制，序号可能跳跃。全部处理完成后再保存此次同步的目标序号。单条推送不能替代分页补拉。退群再加入时按新的 `membershipId` 重建缓存。
 
 ## 四类设备登录
 
@@ -167,6 +200,8 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 | 操作 | 群主 owner | 管理员 admin | 普通成员 member |
 | --- | --- | --- | --- |
 | 收发消息、查看可见历史、群文件、群头像和成员列表 | 可 | 可 | 可 |
+| 编辑自己的文本、撤回自己的消息 | 可 | 可 | 可 |
+| 撤回其他普通成员的消息 | 可 | 可 | 否 |
 | 修改群名、设置或删除群头像、邀请成员、移除普通成员 | 可 | 可 | 否 |
 | 设置加入方式、查看待审列表、通过或拒绝入群申请 | 可 | 可 | 否 |
 | 任命或撤销管理员、解散群、设置新成员历史范围 | 可 | 否 | 否 |

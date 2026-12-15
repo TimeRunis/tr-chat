@@ -6,13 +6,8 @@ import (
 	"errors"
 
 	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
-)
-
-const (
-	Owner  = "owner"
-	Admin  = "admin"
-	Member = "member"
 )
 
 var ErrForbidden = errors.New("group permission denied")
@@ -47,11 +42,11 @@ func authorizedActor(ctx context.Context, q *query.Queries, uid, cid int64, memb
 	var allowed bool
 	switch action {
 	case setRole, setHistoryPolicy, dissolveGroup:
-		allowed = actor.Role == Owner
+		allowed = actor.Role == role.Owner
 	case renameGroup, setGroupAvatar, setJoinPolicy, reviewJoin, inviteMember, removeMember:
-		allowed = canManage(actor.Role)
+		allowed = role.CanManage(actor.Role)
 	case leaveGroup:
-		allowed = actor.Role != Owner
+		allowed = actor.Role != role.Owner
 	}
 	if !allowed {
 		return actor, ErrForbidden
@@ -69,8 +64,6 @@ func (s *Service) editGroup(ctx context.Context, uid, cid int64, membership stri
 		return edit(q, actor)
 	})
 }
-
-func canManage(role string) bool { return role == Owner || role == Admin }
 
 func AuthorizeAvatar(ctx context.Context, q *query.Queries, uid, cid int64, membership string) error {
 	_, err := authorizedActor(ctx, q, uid, cid, membership, setGroupAvatar)

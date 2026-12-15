@@ -8,6 +8,7 @@ import (
 
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 	"github.com/TimeRunis/tr-chat/server/internal/user"
 )
@@ -50,7 +51,7 @@ func AcceptInvitation(ctx context.Context, q *query.Queries, cid, inviter, uid i
 		return "", err
 	}
 	actor, err := q.GroupActor(ctx, query.GroupActorParams{ConversationID: cid, UserID: inviter})
-	if errors.Is(err, sql.ErrNoRows) || err == nil && !canManage(actor.Role) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !role.CanManage(actor.Role) {
 		return "", core.ErrInvitation
 	}
 	if err != nil {

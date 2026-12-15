@@ -6,6 +6,7 @@ import (
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/message"
+	"github.com/go-chi/chi/v5"
 )
 
 func (a *API) send(w http.ResponseWriter, r *http.Request, s auth.Session) {
@@ -40,6 +41,46 @@ func (a *API) history(w http.ResponseWriter, r *http.Request, s auth.Session) {
 		return
 	}
 	success(w, page)
+}
+
+func (a *API) messageChanges(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	q := r.URL.Query()
+	page, err := a.Messages.Changes(r.Context(), s.ID, pathID(r), number(q.Get("afterChangeSeq"), 0), pageSize(q))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, page)
+}
+
+func (a *API) editMessage(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	var req message.EditRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	id := number(chi.URLParam(r, "message"), 0)
+	m, err := a.Messages.Edit(r.Context(), s.ID, pathID(r), id, req)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, m)
+}
+
+func (a *API) recallMessage(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	var req struct {
+		Membership string `json:"membershipId"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	id := number(chi.URLParam(r, "message"), 0)
+	m, err := a.Messages.Recall(r.Context(), s.ID, pathID(r), id, req.Membership)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, m)
 }
 
 func (a *API) read(w http.ResponseWriter, r *http.Request, s auth.Session) {

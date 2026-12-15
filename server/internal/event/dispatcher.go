@@ -54,30 +54,49 @@ func (s *Dispatcher) dispatchBatch(ctx context.Context, notify Notify) (bool, er
 	ids := make([]int64, 0, len(rows))
 	for _, e := range rows {
 		ids = append(ids, e.ID)
-		if e.EventType != "message.created" {
+		switch e.EventType {
+		case "message.created", "message.edited", "message.recalled":
+			if err := s.dispatchMessage(ctx, e, notify); err != nil {
+				return false, err
+			}
+		default:
 			if err := s.dispatchPersonal(ctx, e, notify); err != nil {
 				return false, err
 			}
-			continue
-		}
-		m, err := s.db.Read.ByID(ctx, e.ResourceID)
-		if err != nil {
-			return false, err
-		}
-		recipients, err := s.db.Read.Recipients(ctx, query.RecipientsParams{ConversationID: m.ConversationID, MessageSeq: m.Seq, ExpiresAt: time.Now().UnixMilli()})
-		if err != nil {
-			return false, err
-		}
-		msg := message.FromRow(m)
-		if err := s.messages.PopulateFiles(ctx, []*message.Message{&msg}); err != nil {
-			return false, err
-		}
-		for _, r := range recipients {
-			notify(r.DeviceID, e.ID, e.EventType, msg.CreatedAt, map[string]any{"membershipId": r.MembershipID, "message": msg})
 		}
 	}
 	err = s.db.Write(ctx, func(q *query.Queries) error { return q.Delivered(ctx, ids) })
 	return true, err
+}
+
+func (s *Dispatcher) dispatchMessage(ctx context.Context, e query.PendingRow, notify Notify) error {
+	m, err := s.db.Read.ByID(ctx, e.ResourceID)
+	if err != nil {
+		return err
+	}
+	// A queued creation or edit must never republish a recalled message.
+	if m.RecalledAt.Valid && e.EventType != "message.recalled" {
+		return nil
+	}
+	params := query.RecipientsParams{ConversationID: m.ConversationID, MessageSeq: m.Seq, ExpiresAt: time.Now().UnixMilli()}
+	if e.EventType != "message.created" {
+		params.IsChange = 1
+	}
+	recipients, err := s.db.Read.Recipients(ctx, params)
+	if err != nil {
+		return err
+	}
+	msg := message.FromRow(m)
+	if err := s.messages.PopulateFiles(ctx, []*message.Message{&msg}); err != nil {
+		return err
+	}
+	if msg.RecalledAt != nil && e.EventType != "message.recalled" {
+		return nil
+	}
+	for _, r := range recipients {
+		notify(r.DeviceID, e.ID, e.EventType, time.UnixMilli(e.CreatedAt).UTC(), map[string]any{"membershipId": r.MembershipID, "message": msg})
+	}
+	return nil
 }
 
 // Recheck management rights and membership at delivery time. Group notices

@@ -43,6 +43,7 @@ type Progress struct {
 	Membership    string         `json:"membershipId"`
 	Visible       int64          `json:"visibleFromSeq,string"`
 	Latest        int64          `json:"latestSeq,string"`
+	LatestChange  int64          `json:"latestChangeSeq,string"`
 	Read          int64          `json:"readSeq,string"`
 	Unread        int64          `json:"unreadCount,string"`
 }
@@ -55,8 +56,11 @@ type Summary struct {
 	ActiveAt time.Time        `json:"lastActivityAt"`
 }
 
-func progress(id int64, membership string, visible, latest, read, sent, atRead int64) Progress {
-	return Progress{ID: id, Membership: membership, Visible: visible, Latest: latest, Read: read, Unread: message.Unread(latest, read, sent, atRead)}
+func progress(id int64, membership string, visible, latest, change, read, sent, atRead, recalled int64) Progress {
+	return Progress{
+		ID: id, Membership: membership, Visible: visible, Latest: latest, LatestChange: change,
+		Read: read, Unread: message.Unread(latest, read, sent, atRead, recalled),
+	}
 }
 
 func (p *Progress) setGroup(title, role, policy string, history, avatar sql.NullInt64) {
@@ -77,7 +81,7 @@ func (s *Service) Sync(ctx context.Context, uid, cursor, limit int64) (core.Page
 	}
 	items := make([]Progress, len(rows))
 	for i, r := range rows {
-		p := progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead)
+		p := progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.LatestChangeSeq, r.ReadSeq, r.SentCount, r.SentAtRead, r.RecalledUnread)
 		if r.Kind == "group" {
 			p.setGroup(r.Title.String, r.Role, r.JoinPolicy, r.HistoryLimit, r.GroupAvatarID)
 		}
@@ -104,7 +108,8 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 	}
 	items := make([]Summary, len(rows))
 	for i, r := range rows {
-		item := Summary{Progress: progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.ReadSeq, r.SentCount, r.SentAtRead), Kind: r.Kind, ActiveAt: time.UnixMilli(r.LastActivityAt).UTC()}
+		p := progress(r.ID, r.MembershipID, r.VisibleFromSeq, r.LatestSeq, r.LatestChangeSeq, r.ReadSeq, r.SentCount, r.SentAtRead, r.RecalledUnread)
+		item := Summary{Progress: p, Kind: r.Kind, ActiveAt: time.UnixMilli(r.LastActivityAt).UTC()}
 		if r.Kind == "group" {
 			item.setGroup(r.DisplayName, r.Role, r.JoinPolicy, r.HistoryLimit, r.GroupAvatarID)
 		} else if r.PeerID.Valid {
@@ -113,15 +118,13 @@ func (s *Service) List(ctx context.Context, uid int64, targets []int64, stamp, c
 			item.Peer = &peer
 		}
 		if r.LastID.Valid {
-			item.Last = &message.Message{
+			last := message.FromRow(query.Message{
 				ID: r.LastID.Int64, ConversationID: r.ID, Seq: r.LatestSeq, SenderID: r.SenderID.Int64,
-				ClientID: r.ClientMessageID.String, Type: "text", Text: r.Body.String,
-				CreatedAt: time.UnixMilli(r.CreatedAt.Int64).UTC(),
-			}
-			if r.FileID.Valid {
-				item.Last.Type = "file"
-				item.Last.File = &message.File{ID: r.FileID.Int64}
-			}
+				ClientMessageID: r.ClientMessageID.String, Kind: r.LastKind.String, Body: r.Body,
+				CreatedAt: r.CreatedAt.Int64, FileID: r.FileID, ChangeSeq: r.ChangeSeq.Int64,
+				EditedAt: r.EditedAt, RecalledAt: r.RecalledAt, RecalledBy: r.RecalledBy,
+			})
+			item.Last = &last
 		}
 		items[i] = item
 	}

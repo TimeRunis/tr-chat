@@ -7,6 +7,7 @@ import (
 
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 	"github.com/TimeRunis/tr-chat/server/internal/user"
 )
@@ -57,9 +58,9 @@ func groupMember(ctx context.Context, q *query.Queries, cid, target int64) (Grou
 	return activeMember(cid, row), nil
 }
 
-func (s *Service) SetRole(ctx context.Context, uid, cid, target int64, membership, role string) (GroupMember, error) {
+func (s *Service) SetRole(ctx context.Context, uid, cid, target int64, membership, newRole string) (GroupMember, error) {
 	var result GroupMember
-	if role != Admin && role != Member {
+	if newRole != role.Admin && newRole != role.Member {
 		return result, core.ErrInvalid
 	}
 	err := s.editGroup(ctx, uid, cid, membership, setRole, func(q *query.Queries, _ query.GroupActorRow) error {
@@ -68,19 +69,19 @@ func (s *Service) SetRole(ctx context.Context, uid, cid, target int64, membershi
 		if err != nil {
 			return err
 		}
-		if result.Role == Owner {
+		if result.Role == role.Owner {
 			return ErrForbidden
 		}
-		if result.Role == role {
+		if result.Role == newRole {
 			return nil
 		}
-		if role == Member {
+		if newRole == role.Member {
 			if err := cancelInvitations(ctx, q, cid, target); err != nil {
 				return err
 			}
 		}
-		result.Role = role
-		if err = q.ChangeGroupRole(ctx, query.ChangeGroupRoleParams{Role: role, ConversationID: cid, UserID: target}); err != nil {
+		result.Role = newRole
+		if err = q.ChangeGroupRole(ctx, query.ChangeGroupRoleParams{Role: newRole, ConversationID: cid, UserID: target}); err != nil {
 			return err
 		}
 		return conversation.Changed(ctx, q, cid)
@@ -98,7 +99,7 @@ func (s *Service) RemoveMember(ctx context.Context, uid, cid, target int64, memb
 		if err != nil {
 			return err
 		}
-		if target != uid && member.Role != Member {
+		if target != uid && member.Role != role.Member {
 			return ErrForbidden
 		}
 		// Snapshot recipients before removal so the leaving member can clear its cache.

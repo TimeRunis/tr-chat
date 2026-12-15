@@ -8,6 +8,7 @@ import (
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/group"
+	"github.com/TimeRunis/tr-chat/server/internal/group/role"
 	"github.com/TimeRunis/tr-chat/server/internal/message"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/google/uuid"
@@ -53,7 +54,7 @@ func TestJoinReviewRaceAndDelayedNotification(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	setRole(group.Admin)
+	setRole(role.Admin)
 	if _, err := groups.SetJoinPolicy(ctx, admin.ID, team.ID, m.Membership, group.JoinApproval); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestJoinReviewRaceAndDelayedNotification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setRole(group.Member)
+	setRole(role.Member)
 	// The manager no longer has access when the outbox is drained.
 	var seen []int64
 	_, err = dispatcher.dispatchBatch(ctx, func(device, _ int64, kind string, _ time.Time, data any) {
@@ -72,7 +73,7 @@ func TestJoinReviewRaceAndDelayedNotification(t *testing.T) {
 	if err != nil || len(seen) != 1 || seen[0] != owner.DeviceID {
 		t.Fatal(seen, err)
 	}
-	setRole(group.Admin)
+	setRole(role.Admin)
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	for _, actor := range []struct {
