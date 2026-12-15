@@ -9,6 +9,38 @@ import (
 	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 )
 
+func TestWriteEventWakesOnlyAfterCommit(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rollback := errors.New("rollback")
+	if err := db.WriteEvent(ctx, func(*query.Queries) error { return rollback }); !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	quiet := func(*query.Queries) error {
+		select {
+		case <-db.Events():
+			return errors.New("unexpected wakeup before commit")
+		default:
+			return nil
+		}
+	}
+	if err := db.Write(ctx, quiet); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteEvent(ctx, quiet); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-db.Events():
+	default:
+		t.Fatal("missing wakeup after commit")
+	}
+}
+
 func TestOpenAndRollback(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir() + "/中文 #1"

@@ -36,6 +36,7 @@ type DB struct {
 	mu           sync.RWMutex
 	closed       bool
 	stopped      chan struct{}
+	events       chan struct{}
 }
 
 func Open(ctx context.Context, dir string) (*DB, error) {
@@ -75,7 +76,7 @@ func Open(ctx context.Context, dir string) (*DB, error) {
 		writer.Close()
 		return nil, err
 	}
-	db := &DB{dir: abs, read: reader, writer: writer, Read: query.New(reader), queue: make(chan write, 128), stopped: make(chan struct{})}
+	db := &DB{dir: abs, read: reader, writer: writer, Read: query.New(reader), queue: make(chan write, 128), stopped: make(chan struct{}), events: make(chan struct{}, 1)}
 	go db.run()
 	return db, nil
 }
@@ -181,3 +182,18 @@ func (db *DB) Close() error {
 	<-db.stopped
 	return errors.Join(db.read.Close(), db.writer.Close())
 }
+
+// WriteEvent wakes the local outbox consumer only after the transaction commits.
+// The persistent outbox remains authoritative if the wakeup is coalesced.
+func (db *DB) WriteEvent(ctx context.Context, fn func(*query.Queries) error) error {
+	if err := db.Write(ctx, fn); err != nil {
+		return err
+	}
+	select {
+	case db.events <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (db *DB) Events() <-chan struct{} { return db.events }

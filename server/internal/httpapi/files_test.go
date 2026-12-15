@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TimeRunis/tr-chat/server/internal/chat"
-	"github.com/TimeRunis/tr-chat/server/internal/httpapi"
+	"github.com/TimeRunis/tr-chat/server/internal/app"
+	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/TimeRunis/tr-chat/server/internal/storage"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/google/uuid"
@@ -39,7 +39,7 @@ func withThumbnails(t *testing.T, dir, backend, ffmpeg string) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := httpapi.WithFiles(db, chat.RegistrationInvite, stores)
+	api := app.New(db, auth.RegistrationInvite, stores)
 	f := &fixture{db, api, httptest.NewServer(api)}
 	t.Cleanup(f.close)
 	return f

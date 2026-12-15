@@ -7,17 +7,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TimeRunis/tr-chat/server/internal/chat"
+	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/google/uuid"
 )
 
 func TestRegistrationModes(t *testing.T) {
 	dir := t.TempDir()
-	f := startWithMode(t, dir, chat.RegistrationOpen)
+	f := startWithMode(t, dir, auth.RegistrationOpen)
 	if mode := f.request(t, "GET", "/api/v1/registration", "", nil, 200)["mode"]; mode != "open" {
 		t.Fatal(mode)
 	}
-	inv, err := chat.New(f.db).CreateInvite(t.Context(), 1, time.Hour)
+	inv, err := auth.New(f.db).CreateInvite(t.Context(), 1, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestRegistrationModes(t *testing.T) {
 	}
 	f.close()
 
-	f = startWithMode(t, dir, chat.RegistrationClosed)
+	f = startWithMode(t, dir, auth.RegistrationClosed)
 	if mode := f.request(t, "GET", "/api/v1/registration", "", nil, 200)["mode"]; mode != "closed" {
 		t.Fatal(mode)
 	}
@@ -69,7 +69,7 @@ func TestRegistrationModes(t *testing.T) {
 func TestInviteRegistrationValidation(t *testing.T) {
 	f := start(t, t.TempDir())
 	ctx := t.Context()
-	s := chat.New(f.db)
+	s := auth.New(f.db)
 	req := object{"account": "alex", "password": uuid.NewString()}
 	check := func(status int, expected string) {
 		t.Helper()
@@ -120,7 +120,7 @@ func TestInviteRegistrationValidation(t *testing.T) {
 }
 
 func TestRegisterClosedOnInvalidMode(t *testing.T) {
-	f := startWithMode(t, t.TempDir(), chat.RegistrationMode("typo"))
+	f := startWithMode(t, t.TempDir(), auth.RegistrationMode("typo"))
 	f.request(t, "POST", "/api/v1/register", "", object{"account": "bad", "password": uuid.NewString()}, 403)
 	if mode := f.request(t, "GET", "/api/v1/registration", "", nil, 200)["mode"]; mode != "closed" {
 		t.Fatal(mode)

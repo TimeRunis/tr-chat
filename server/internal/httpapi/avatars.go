@@ -7,24 +7,25 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/TimeRunis/tr-chat/server/internal/chat"
+	"github.com/TimeRunis/tr-chat/server/internal/auth"
+	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/storage"
 	"github.com/go-chi/chi/v5"
 )
 
-func (a *API) uploadAvatar(w http.ResponseWriter, r *http.Request, s chat.Session) {
+func (a *API) uploadAvatar(w http.ResponseWriter, r *http.Request, s auth.Session) {
 	a.transfer(w, r, func(ctx context.Context) {
-		header, file := multipartFile(w, r, a.files.Avatars.MaxBytes)
+		header, file := multipartFile(w, r, a.Files.Avatars.MaxBytes)
 		if file == nil {
 			return
 		}
 		defer file.Close()
-		user, err := a.service.UploadAvatar(ctx, a.files, s, file, header.Size)
+		user, err := a.Media.UploadAvatar(ctx, s, file, header.Size)
 		if err != nil {
 			avatarFailure(w, err)
 			return
 		}
-		user.Online = a.hub.online(s.ID)
+		user.Online = a.Hub.Online(s.ID)
 		success(w, user)
 	})
 }
@@ -40,19 +41,19 @@ func avatarFailure(w http.ResponseWriter, err error) {
 	}
 }
 
-func (a *API) uploadGroupAvatar(w http.ResponseWriter, r *http.Request, s chat.Session) {
-	cid := number(chi.URLParam(r, "id"), 0)
+func (a *API) uploadGroupAvatar(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	cid := pathID(r)
 	if cid < 1 {
-		failure(w, chat.ErrInvalid)
+		failure(w, core.ErrInvalid)
 		return
 	}
 	a.transfer(w, r, func(ctx context.Context) {
-		header, file := multipartFile(w, r, a.files.Avatars.MaxBytes, "membershipId")
+		header, file := multipartFile(w, r, a.Files.Avatars.MaxBytes, "membershipId")
 		if file == nil {
 			return
 		}
 		defer file.Close()
-		group, err := a.service.UploadGroupAvatar(ctx, a.files, s, cid, r.MultipartForm.Value["membershipId"][0], file, header.Size)
+		group, err := a.Media.UploadGroupAvatar(ctx, s, cid, r.MultipartForm.Value["membershipId"][0], file, header.Size)
 		if err != nil {
 			avatarFailure(w, err)
 			return
@@ -61,8 +62,8 @@ func (a *API) uploadGroupAvatar(w http.ResponseWriter, r *http.Request, s chat.S
 	})
 }
 
-func (a *API) deleteGroupAvatar(w http.ResponseWriter, r *http.Request, s chat.Session) {
-	group, err := a.service.DeleteGroupAvatar(r.Context(), s, number(chi.URLParam(r, "id"), 0), r.URL.Query().Get("membershipId"))
+func (a *API) deleteGroupAvatar(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	group, err := a.Media.DeleteGroupAvatar(r.Context(), s, pathID(r), r.URL.Query().Get("membershipId"))
 	if err != nil {
 		failure(w, err)
 		return
@@ -70,26 +71,26 @@ func (a *API) deleteGroupAvatar(w http.ResponseWriter, r *http.Request, s chat.S
 	success(w, group)
 }
 
-func (a *API) deleteAvatar(w http.ResponseWriter, r *http.Request, s chat.Session) {
-	user, err := a.service.DeleteAvatar(r.Context(), s)
+func (a *API) deleteAvatar(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	user, err := a.Media.DeleteAvatar(r.Context(), s)
 	if err != nil {
 		failure(w, err)
 		return
 	}
-	user.Online = a.hub.online(s.ID)
+	user.Online = a.Hub.Online(s.ID)
 	success(w, user)
 }
 
-func (a *API) avatar(w http.ResponseWriter, r *http.Request, s chat.Session) {
+func (a *API) avatar(w http.ResponseWriter, r *http.Request, s auth.Session) {
 	group := chi.URLParam(r, "id") != ""
 	id := number(chi.URLParam(r, "uid"), 0)
 	if group {
-		id = number(chi.URLParam(r, "id"), 0)
+		id = pathID(r)
 	}
 	q := r.URL.Query()
 	version := number(q.Get("v"), 0)
 	if id < 1 || q.Has("v") && (version < 1 || len(q["v"]) != 1) {
-		failure(w, chat.ErrInvalid)
+		failure(w, core.ErrInvalid)
 		return
 	}
 	a.transfer(w, r, func(ctx context.Context) {
@@ -97,9 +98,9 @@ func (a *API) avatar(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		var size int64
 		var err error
 		if group {
-			body, size, err = a.service.GroupAvatar(ctx, a.files, s.ID, id, version)
+			body, size, err = a.Media.GroupAvatar(ctx, s.ID, id, version)
 		} else {
-			body, size, err = a.service.Avatar(ctx, a.files, id, version)
+			body, size, err = a.Media.Avatar(ctx, id, version)
 		}
 		if err != nil {
 			failure(w, err)

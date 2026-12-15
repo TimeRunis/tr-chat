@@ -1,0 +1,64 @@
+package httpapi
+
+import (
+	"net/http"
+
+	"github.com/TimeRunis/tr-chat/server/internal/auth"
+	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/message"
+)
+
+func (a *API) send(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	cid := pathID(r)
+	if cid <= 0 {
+		failure(w, core.ErrInvalid)
+		return
+	}
+	var req message.MessageRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	m, err := a.Messages.Send(r.Context(), s.ID, cid, req)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, m)
+}
+
+func (a *API) history(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	cid := pathID(r)
+	q := r.URL.Query()
+	before, after, limit := number(q.Get("beforeSeq"), 0), number(q.Get("afterSeq"), -1), pageSize(q)
+	if cid <= 0 || q.Has("beforeSeq") && before <= 0 || q.Has("afterSeq") && after < 0 {
+		failure(w, core.ErrInvalid)
+		return
+	}
+	page, err := a.Messages.History(r.Context(), s.ID, cid, before, after, limit)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, page)
+}
+
+func (a *API) read(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	cid := pathID(r)
+	var req struct {
+		Membership string `json:"membershipId"`
+		ReadSeq    *int64 `json:"readSeq,string"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if cid <= 0 || req.ReadSeq == nil {
+		failure(w, core.ErrInvalid)
+		return
+	}
+	out, err := a.Messages.MarkRead(r.Context(), s.ID, cid, req.Membership, *req.ReadSeq)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, out)
+}

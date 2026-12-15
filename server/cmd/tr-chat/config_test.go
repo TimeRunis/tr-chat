@@ -129,10 +129,10 @@ func TestConfigPrecedence(t *testing.T) {
 		if err := flags.Parse(args); err != nil {
 			t.Fatal(err)
 		}
-		if err := cfg.resolve(flags); err != nil {
+		if err := cfg.Resolve(flags); err != nil {
 			t.Fatal(err)
 		}
-		if cfg.Addr != addr || cfg.Registration != mode || cfg.DataDir != data || cfg.Invite.Uses != uses || cfg.inviteTTL != ttl {
+		if cfg.Addr != addr || cfg.Registration != mode || cfg.DataDir != data || cfg.Invite.Uses != uses || cfg.InviteTTL != ttl {
 			t.Fatalf("unexpected effective settings: %+v", cfg)
 		}
 	}

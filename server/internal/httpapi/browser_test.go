@@ -7,14 +7,14 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/TimeRunis/tr-chat/server/internal/chat"
+	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/google/uuid"
 )
 
 func TestBrowserSession(t *testing.T) {
 	f := start(t, t.TempDir())
 	password := uuid.NewString()
-	if _, err := chat.New(f.db).CreateUser(t.Context(), "web", "browser", password); err != nil {
+	if _, err := auth.New(f.db).CreateUser(t.Context(), "web", "browser", password); err != nil {
 		t.Fatal(err)
 	}
 	login, err := json.Marshal(object{"account": "web", "password": password, "deviceName": "test-browser"})
@@ -42,7 +42,7 @@ func TestBrowserSession(t *testing.T) {
 		return w
 	}
 	w := request("POST", "", 200)
-	var reply struct{ Data chat.Session }
+	var reply struct{ Data auth.Session }
 	if err = json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
 		t.Fatal(err)
 	}

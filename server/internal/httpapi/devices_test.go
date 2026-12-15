@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TimeRunis/tr-chat/server/internal/chat"
+	"github.com/TimeRunis/tr-chat/server/internal/auth"
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 )
@@ -35,7 +35,7 @@ func TestDeviceTypesAndWebTabs(t *testing.T) {
 	dir := t.TempDir()
 	f := start(t, dir)
 	password := uuid.NewString()
-	if _, err := chat.New(f.db).CreateUser(t.Context(), "alice", "alice", password); err != nil {
+	if _, err := auth.New(f.db).CreateUser(t.Context(), "alice", "alice", password); err != nil {
 		t.Fatal(err)
 	}
 	login := func(kind, version string) string {
@@ -69,7 +69,7 @@ func TestDeviceTypesAndWebTabs(t *testing.T) {
 		if want != 200 {
 			return nil
 		}
-		var data struct{ Data chat.Session }
+		var data struct{ Data auth.Session }
 		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.Data.DeviceType != "web" || data.Data.Token != "" || len(w.Result().Cookies()) != 1 {
 			t.Fatal("bad browser session", err)
 		}
@@ -127,7 +127,7 @@ func TestDeviceTypesAndWebTabs(t *testing.T) {
 func TestPresenceAcrossDevicesAndGroups(t *testing.T) {
 	f := start(t, t.TempDir())
 	password := uuid.NewString()
-	if _, err := chat.New(f.db).CreateUser(t.Context(), "alice", "alice", password); err != nil {
+	if _, err := auth.New(f.db).CreateUser(t.Context(), "alice", "alice", password); err != nil {
 		t.Fatal(err)
 	}
 	login := func(kind string) object {

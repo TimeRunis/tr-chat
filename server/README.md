@@ -273,7 +273,22 @@ go build -o bin/tr-chat.exe ./cmd/tr-chat
 
 ## 开发与检查
 
-- `cmd/tr-chat` 负责命令行、启动和退出。业务模块位于 `internal/chat`，网络入口位于 `internal/httpapi`。
+轻量版以一个进程运行。`cmd/tr-chat` 负责命令行、配置文件和进程退出，`internal/config` 解析配置，`internal/app` 组装服务并管理后台任务。其余目录都在 `internal/` 下。
+
+| 目录 | 主要职责 |
+| --- | --- |
+| `httpapi` | 注册路由，解析请求，检查登录状态，将业务错误映射到 HTTP 响应 |
+| `auth`、`user` | 注册与邀请码、设备会话、个人资料和在线状态的可见范围 |
+| `conversation`、`message` | 私聊、会话摘要与同步、成员身份、消息发送、历史与已读进度 |
+| `group`、`invitation` | 群权限、入群审批与历史范围，以及私聊和群聊邀请的接受或拒绝 |
+| `media`、`storage` | 前者处理附件、头像、配额和清理。后者负责本地与 SharePoint 读写及缩略图 |
+| `event`、`realtime` | 前者从数据库取出待投递事件。后者维护 WebSocket 连接、在线状态和推送 |
+| `store`、`core` | 前者管理 SQLite 连接、事务与查询。后者仅放跨模块的错误类型、UUID 校验和分页规则 |
+
+以发送消息为例，`httpapi` 解析请求后调用 `message.Service.Send`。业务代码通过 `store.DB.WriteEvent` 在同一事务里校验成员身份、写入消息和待投递事件。事务提交后才唤醒 `event`，再由 `realtime` 通知在线设备。涉及多个模块的一次写入共用事务内的 `*query.Queries`，避免嵌套排队。文件上传等耗时操作在事务外完成。
+
+### 本地验证
+
 - 数据层位于 `internal/store`。写入按完整事务串行排队，读取使用独立连接池。迁移文件按三位数字前缀连续递增。修改迁移或查询后用 sqlc 1.31.1 执行 `sqlc generate`，同时提交生成的 `query/`。日常构建无需安装 sqlc。
 - `go test ./...` 使用临时数据目录和本机随机端口验证持久化、会话、并发重试与实时通知。另运行 `go vet ./...` 和 `go mod verify`。
 - 当前分发器按单实例设计。离线设备和慢连接应通过持久化历史找回消息，推送可能重复。生产上线前仍需完成容量验证、限流与过期记录清理。

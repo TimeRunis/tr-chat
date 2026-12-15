@@ -13,20 +13,22 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/TimeRunis/tr-chat/server/internal/chat"
+	"github.com/TimeRunis/tr-chat/server/internal/auth"
+	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/media"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/go-chi/chi/v5"
 )
 
-func (a *API) groupFiles(w http.ResponseWriter, r *http.Request, s chat.Session) {
-	cid := number(chi.URLParam(r, "id"), 0)
+func (a *API) groupFiles(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	cid := pathID(r)
 	q := r.URL.Query()
-	cursor, limit := number(q.Get("cursor"), 0), number(q.Get("limit"), 30)
+	cursor, limit := number(q.Get("cursor"), 0), pageSize(q)
 	if q.Has("cursor") && cursor <= 0 {
-		failure(w, chat.ErrInvalid)
+		failure(w, core.ErrInvalid)
 		return
 	}
-	page, err := a.service.GroupFiles(r.Context(), s.ID, cid, q.Get("category"), cursor, limit)
+	page, err := a.Media.GroupFiles(r.Context(), s.ID, cid, q.Get("category"), cursor, limit)
 	if err != nil {
 		failure(w, err)
 		return
@@ -35,20 +37,21 @@ func (a *API) groupFiles(w http.ResponseWriter, r *http.Request, s chat.Session)
 }
 
 func (a *API) transfer(w http.ResponseWriter, r *http.Request, fn func(context.Context)) {
-	if !a.files.Acquire() {
+	if !a.Files.Acquire() {
 		failure(w, store.ErrBusy)
 		return
 	}
-	defer a.files.Release()
-	ctx, cancel := context.WithTimeout(r.Context(), a.files.Timeout)
+	defer a.Files.Release()
+	ctx, cancel := context.WithTimeout(r.Context(), a.Files.Timeout)
 	defer cancel()
 	control := http.NewResponseController(w)
-	until := time.Now().Add(a.files.Timeout)
+	until := time.Now().Add(a.Files.Timeout)
 	_ = control.SetReadDeadline(until)
 	_ = control.SetWriteDeadline(until)
 	fn(ctx)
 }
-func uploadResponse(w http.ResponseWriter, u chat.Upload, err error) {
+
+func uploadResponse(w http.ResponseWriter, u media.Upload, err error) {
 	if err != nil {
 		failure(w, err)
 		return
@@ -60,14 +63,15 @@ func uploadResponse(w http.ResponseWriter, u chat.Upload, err error) {
 	}
 	success(w, u)
 }
-func (a *API) upload(w http.ResponseWriter, r *http.Request, s chat.Session) {
-	cid := number(chi.URLParam(r, "id"), 0)
-	if err := a.service.CanUpload(r.Context(), s.ID, cid); err != nil {
+
+func (a *API) upload(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	cid := pathID(r)
+	if err := a.Media.CanUpload(r.Context(), s.ID, cid); err != nil {
 		failure(w, err)
 		return
 	}
 	a.transfer(w, r, func(ctx context.Context) {
-		header, file := multipartFile(w, r, a.files.MaxBytes, "clientUploadId", "membershipId")
+		header, file := multipartFile(w, r, a.Files.MaxBytes, "clientUploadId", "membershipId")
 		if file == nil {
 			return
 		}
@@ -76,21 +80,21 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request, s chat.Session) {
 		var buf [512]byte
 		n, err := file.ReadAt(buf[:], 0)
 		if err != nil && err != io.EOF {
-			failure(w, chat.ErrStorage)
+			failure(w, media.ErrStorage)
 			return
 		}
 		hash := sha256.New()
 		if _, err := io.Copy(hash, file); err != nil {
-			failure(w, chat.ErrStorage)
+			failure(w, media.ErrStorage)
 			return
 		}
 		mediaType := http.DetectContentType(buf[:n])
 		if n >= 12 && bytes.Equal(buf[4:12], []byte("ftypqt  ")) {
 			mediaType = "video/quicktime"
 		}
-		in := chat.IncomingFile{ClientID: form.Value["clientUploadId"][0], Membership: form.Value["membershipId"][0],
+		in := media.IncomingFile{ClientID: form.Value["clientUploadId"][0], Membership: form.Value["membershipId"][0],
 			Name: header.Filename, MediaType: mediaType, Size: header.Size, Source: file, Checksum: hex.EncodeToString(hash.Sum(nil))}
-		u, err := a.service.Upload(ctx, a.files, s.ID, cid, in)
+		u, err := a.Media.Upload(ctx, s.ID, cid, in)
 		uploadResponse(w, u, err)
 	})
 }
@@ -103,18 +107,18 @@ func multipartFile(w http.ResponseWriter, r *http.Request, maxBytes int64, field
 		if errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge) {
 			problem(w, 413, "FILE_TOO_LARGE", "文件或表单过大")
 		} else {
-			failure(w, chat.ErrInvalid)
+			failure(w, core.ErrInvalid)
 		}
 		return nil, nil
 	}
 	form := r.MultipartForm
 	if len(form.Value) != len(fields) || len(form.File) != 1 || len(form.File["file"]) != 1 {
-		failure(w, chat.ErrInvalid)
+		failure(w, core.ErrInvalid)
 		return nil, nil
 	}
 	for _, field := range fields {
 		if len(form.Value[field]) != 1 {
-			failure(w, chat.ErrInvalid)
+			failure(w, core.ErrInvalid)
 			return nil, nil
 		}
 	}
@@ -124,29 +128,30 @@ func multipartFile(w http.ResponseWriter, r *http.Request, maxBytes int64, field
 		return nil, nil
 	}
 	if header.Size == 0 {
-		failure(w, chat.ErrInvalid)
+		failure(w, core.ErrInvalid)
 		return nil, nil
 	}
 	file, err := header.Open()
 	if err != nil {
-		failure(w, chat.ErrStorage)
+		failure(w, media.ErrStorage)
 		return nil, nil
 	}
 	return header, file
 }
 
-func (a *API) uploadStatus(w http.ResponseWriter, r *http.Request, s chat.Session) {
-	u, err := a.service.UploadStatus(r.Context(), s.ID, number(chi.URLParam(r, "id"), 0), chi.URLParam(r, "upload"), r.URL.Query().Get("membershipId"))
+func (a *API) uploadStatus(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	u, err := a.Media.UploadStatus(r.Context(), s.ID, pathID(r), chi.URLParam(r, "upload"), r.URL.Query().Get("membershipId"))
 	uploadResponse(w, u, err)
 }
-func (a *API) download(w http.ResponseWriter, r *http.Request, s chat.Session) {
+
+func (a *API) download(w http.ResponseWriter, r *http.Request, s auth.Session) {
 	id := number(chi.URLParam(r, "file"), 0)
 	if id <= 0 {
-		failure(w, chat.ErrInvalid)
+		failure(w, core.ErrInvalid)
 		return
 	}
 	a.transfer(w, r, func(ctx context.Context) {
-		file, body, err := a.service.Download(ctx, a.files, s.ID, id)
+		file, body, err := a.Media.Download(ctx, s.ID, id)
 		if err != nil {
 			failure(w, err)
 			return
@@ -161,14 +166,14 @@ func (a *API) download(w http.ResponseWriter, r *http.Request, s chat.Session) {
 	})
 }
 
-func (a *API) thumbnail(w http.ResponseWriter, r *http.Request, s chat.Session) {
+func (a *API) thumbnail(w http.ResponseWriter, r *http.Request, s auth.Session) {
 	id := number(chi.URLParam(r, "file"), 0)
 	if id <= 0 {
-		failure(w, chat.ErrInvalid)
+		failure(w, core.ErrInvalid)
 		return
 	}
 	a.transfer(w, r, func(ctx context.Context) {
-		data, err := a.service.Thumbnail(ctx, a.files, s.ID, id)
+		data, err := a.Media.Thumbnail(ctx, s.ID, id)
 		if err != nil {
 			failure(w, err)
 			return

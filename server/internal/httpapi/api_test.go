@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TimeRunis/tr-chat/server/internal/chat"
-	"github.com/TimeRunis/tr-chat/server/internal/httpapi"
+	"github.com/TimeRunis/tr-chat/server/internal/app"
+	"github.com/TimeRunis/tr-chat/server/internal/auth"
+	"github.com/TimeRunis/tr-chat/server/internal/conversation"
+	"github.com/TimeRunis/tr-chat/server/internal/invitation"
+	"github.com/TimeRunis/tr-chat/server/internal/message"
 	"github.com/TimeRunis/tr-chat/server/internal/store"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -22,21 +25,21 @@ import (
 
 type fixture struct {
 	db  *store.DB
-	api *httpapi.API
+	api *app.App
 	srv *httptest.Server
 }
 
 func start(t *testing.T, dir string) *fixture {
 	t.Helper()
-	return startWithMode(t, dir, chat.RegistrationInvite)
+	return startWithMode(t, dir, auth.RegistrationInvite)
 }
-func startWithMode(t *testing.T, dir string, mode chat.RegistrationMode) *fixture {
+func startWithMode(t *testing.T, dir string, mode auth.RegistrationMode) *fixture {
 	t.Helper()
 	db, err := store.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := httpapi.New(db, mode)
+	api := app.New(db, mode, nil)
 	f := &fixture{db, api, httptest.NewServer(api)}
 	t.Cleanup(f.close)
 	return f
@@ -88,7 +91,7 @@ func (f *fixture) request(t *testing.T, method, path, token string, body any, st
 func (f *fixture) user(t *testing.T, account string) (string, string) {
 	t.Helper()
 	password := uuid.NewString()
-	if _, err := chat.New(f.db).CreateUser(t.Context(), account, account, password); err != nil {
+	if _, err := auth.New(f.db).CreateUser(t.Context(), account, account, password); err != nil {
 		t.Fatal(err)
 	}
 	s := f.request(t, "POST", "/api/v1/session", "", object{"account": strings.ToUpper(account), "password": password, "deviceName": "test", "deviceType": "mobile"}, 200)
@@ -246,7 +249,9 @@ func TestDirectChatAndRestart(t *testing.T) {
 
 func TestConcurrentRetry(t *testing.T) {
 	f := start(t, t.TempDir())
-	svc := chat.New(f.db)
+	svc := auth.New(f.db)
+	messages := message.New(f.db)
+	conversations := conversation.New(f.db, messages)
 	user, err := svc.CreateUser(t.Context(), "aa", "A", uuid.NewString())
 	if err != nil {
 		t.Fatal(err)
@@ -255,30 +260,30 @@ func TestConcurrentRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, inv, err := svc.Direct(t.Context(), user, peer, uuid.NewString())
+	_, inv, err := conversations.Direct(t.Context(), user, peer, uuid.NewString())
 	if err != nil || inv == nil {
 		t.Fatal("missing invitation", err)
 	}
-	if _, err = svc.DecideInvitation(t.Context(), peer, inv.ID, "accept"); err != nil {
+	if _, err = invitation.New(f.db).DecideInvitation(t.Context(), peer, inv.ID, "accept"); err != nil {
 		t.Fatal(err)
 	}
-	c, _, err := svc.Direct(t.Context(), user, peer, uuid.NewString())
+	c, _, err := conversations.Direct(t.Context(), user, peer, uuid.NewString())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	for i := range 12 {
-		req := chat.MessageRequest{ClientID: uuid.NewString(), Membership: c.Membership, Type: "text", Text: fmt.Sprint(i)}
+		req := message.MessageRequest{ClientID: uuid.NewString(), Membership: c.Membership, Type: "text", Text: fmt.Sprint(i)}
 		for range 3 {
 			wg.Go(func() {
-				if _, err := svc.Send(t.Context(), user, c.ID, req); err != nil {
+				if _, err := messages.Send(t.Context(), user, c.ID, req); err != nil {
 					t.Error(err)
 				}
 			})
 		}
 	}
 	wg.Wait()
-	page, err := svc.History(t.Context(), peer, c.ID, 0, 0, 100)
+	page, err := messages.History(t.Context(), peer, c.ID, 0, 0, 100)
 	if err != nil || len(page.Items) != 12 {
 		t.Fatalf("count %d: %v", len(page.Items), err)
 	}

@@ -1,0 +1,54 @@
+package message
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+	"slices"
+	"strconv"
+
+	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/store/query"
+)
+
+func (s *Service) History(ctx context.Context, uid, cid, before, after, limit int64) (core.Page[Message], error) {
+	var out core.Page[Message]
+	if !core.ValidLimit(limit) || before < 0 || after < -1 || before > 0 && after >= 0 {
+		return out, core.ErrInvalid
+	}
+	member, err := s.db.Read.Member(ctx, query.MemberParams{ConversationID: cid, UserID: uid})
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, core.ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	var rows []query.Message
+	if after >= 0 {
+		rows, err = s.db.Read.Newer(ctx, query.NewerParams{ConversationID: cid, StartSeq: member.VisibleFromSeq, AfterSeq: after, ViewerMembership: member.MembershipID, PageSize: limit + 1})
+	} else {
+		if before == 0 {
+			before = math.MaxInt64
+		}
+		rows, err = s.db.Read.Older(ctx, query.OlderParams{ConversationID: cid, StartSeq: member.VisibleFromSeq, BeforeSeq: before, ViewerMembership: member.MembershipID, PageSize: limit + 1})
+	}
+	if err != nil {
+		return out, err
+	}
+	items := make([]Message, len(rows))
+	for i, row := range rows {
+		items[i] = FromRow(row)
+	}
+	out = core.TrimPage(items, limit, func(m Message) string { return strconv.FormatInt(m.Seq, 10) })
+	if after < 0 {
+		slices.Reverse(out.Items)
+	}
+	var files []*Message
+	for i := range out.Items {
+		if out.Items[i].File != nil {
+			files = append(files, &out.Items[i])
+		}
+	}
+	return out, s.PopulateFiles(ctx, files)
+}
