@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -243,4 +244,76 @@ func TestDirectAvatarValidationAndPermissions(t *testing.T) {
 	role("member")
 	f.request(t, "POST", complete, admin, nil, 403)
 	f.request(t, "GET", base+"/avatar", owner, nil, 404)
+}
+
+type avatarRangeStore struct {
+	*remoteStore
+	header []byte
+	reads  int
+	err    error
+}
+
+func (d *avatarRangeStore) OpenRange(_ context.Context, ref storage.Ref, size, start, length int64) (io.ReadCloser, error) {
+	d.reads++
+	if ref.Item != "item" || !strings.HasSuffix(ref.Key, ".webp") || size != 554 || start != 0 || length != 64 {
+		return nil, errors.New("unexpected avatar range")
+	}
+	if d.err != nil {
+		return nil, d.err
+	}
+	return io.NopCloser(bytes.NewReader(d.header)), nil
+}
+
+func TestDirectWebPAvatarRecovery(t *testing.T) {
+	// First 64 bytes of a 512x512 VP8 image. Only the header is available.
+	header, err := base64.StdEncoding.DecodeString("UklGRiICAABXRUJQVlA4IBYCAACQOgCdASoAAgACPmEwlkikIyIhIAgAgAwJaW7hd2Ee3AAAFZu14uTkPfbJyA==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &avatarRangeStore{remoteStore: &remoteStore{typ: "image/webp", ready: true}, header: header}
+	f := withFileBackend(t, t.TempDir(), "office", "", officeConfig(), d)
+	uid, owner := f.user(t, "owner")
+	group, mid := uploadGroup(t, f, owner)
+	for _, target := range []struct{ base, membership, field, value string }{
+		{myAvatar, "", "userId", uid},
+		{group + "/avatar", mid, "membershipId", mid},
+	} {
+		in := object{"clientUploadId": uuid.NewString(), "size": "554", "mediaType": "image/webp", "membershipId": target.membership}
+		begin := func() object { return f.request(t, "POST", target.base+"/uploads", owner, in, 200) }
+		d.width = 0
+		reads, sessions := d.reads, d.sessions
+		complete := begin()["completeUrl"].(string)
+		result := f.request(t, "POST", complete, owner, nil, 200)
+		if result["avatarUrl"] == nil || result[target.field] != target.value {
+			t.Fatal(result)
+		}
+		// A lost response makes the client repeat the initial POST.
+		retry := begin()
+		if retry["state"] != "current" || retry["avatarUrl"] != result["avatarUrl"] || retry[target.field] != target.value || retry["uploadUrl"] != nil {
+			t.Fatal(retry)
+		}
+		if again := f.request(t, "POST", complete, owner, nil, 200); again["avatarUrl"] != result["avatarUrl"] || d.reads != reads+1 || d.sessions != sessions+1 {
+			t.Fatal("replayed avatar caused a new transfer")
+		}
+		d.header[26] = 1 // 513 pixels wide
+		in["clientUploadId"] = uuid.NewString()
+		if got := f.request(t, "POST", begin()["completeUrl"].(string), owner, nil, 422); got["code"] != "AVATAR_DIMENSIONS_INVALID" {
+			t.Fatal(got)
+		}
+		d.header[26] = 0
+		f.redirect(t, owner, result["avatarUrl"].(string), "original")
+	}
+
+	in := object{"clientUploadId": uuid.NewString(), "size": "554", "mediaType": "image/webp"}
+	complete := f.request(t, "POST", myAvatar+"/uploads", owner, in, 200)["completeUrl"].(string)
+	d.err = io.ErrUnexpectedEOF
+	f.request(t, "POST", complete, owner, nil, 503)
+	d.err = nil
+	d.typ = "application/octet-stream"
+	f.request(t, "POST", complete, owner, nil, 200)
+	d.width, d.typ = 512, "image/webp"
+	d.err = errors.New("metadata already sufficient")
+	in["clientUploadId"] = uuid.NewString()
+	complete = f.request(t, "POST", myAvatar+"/uploads", owner, in, 200)["completeUrl"].(string)
+	f.request(t, "POST", complete, owner, nil, 200)
 }

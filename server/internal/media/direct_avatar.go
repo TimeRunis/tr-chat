@@ -1,10 +1,13 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"time"
 
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
@@ -106,18 +109,71 @@ func (s *Service) CompleteAvatar(ctx context.Context, session auth.Session, cid 
 	if err != nil {
 		return err
 	}
-	if meta.MediaType != a.MediaType || !storage.AvatarType(meta.MediaType) {
-		s.failAvatar(a.ID)
-		return storage.ErrAvatarFormat
-	}
-	// SharePoint can publish the image facet later than the drive item.
-	if meta.Width == 0 || meta.Height == 0 {
-		return storage.ErrPending
-	}
-	if meta.Width != storage.AvatarEdge || meta.Height != storage.AvatarEdge {
-		s.failAvatar(a.ID)
-		return storage.ErrAvatarDimensions
+	if err := checkDirectAvatar(ctx, s.stores.Targets[a.StorageConfigID].Driver, meta, a.ByteSize, a.MediaType); err != nil {
+		if errors.Is(err, storage.ErrAvatarFormat) || errors.Is(err, storage.ErrAvatarDimensions) {
+			s.failAvatar(a.ID)
+		}
+		return err
 	}
 	raw, _ := json.Marshal(meta.Ref)
 	return s.changeAvatar(ctx, session, owner, a.ID, string(raw))
+}
+
+var ErrAvatarHeaderRead = fmt.Errorf("avatar header read failed: %w", ErrStorage)
+
+// A committed SharePoint item may have no image dimensions.
+// Only inspect the header of the item verified by Inspect, never the upload URL.
+func checkDirectAvatar(ctx context.Context, driver storage.Driver, meta storage.Metadata, size int64, typ string) error {
+	generic := meta.MediaType == "" || meta.MediaType == "application/octet-stream"
+	if !storage.AvatarType(typ) || !generic && meta.MediaType != typ {
+		return storage.ErrAvatarFormat
+	}
+	if (meta.Width != 0 && meta.Width != storage.AvatarEdge) || (meta.Height != 0 && meta.Height != storage.AvatarEdge) {
+		return storage.ErrAvatarDimensions
+	}
+	if !generic && meta.Width != 0 && meta.Height != 0 {
+		return nil
+	}
+	ranged, ok := driver.(storage.RangeDriver)
+	if !ok {
+		return storage.ErrPending
+	}
+	header, err := readAvatarHeader(ctx, ranged, meta.Ref, size, typ)
+	if err != nil {
+		return err
+	}
+	got, err := storage.AvatarHeader(bytes.NewReader(header))
+	if err != nil {
+		return err
+	}
+	if got != typ {
+		return storage.ErrAvatarFormat
+	}
+	// A short prefix cannot contain both frames. Check the VP8X animation flag.
+	if typ == "image/webp" && len(header) >= 30 && string(header[12:16]) == "VP8X" && header[20]&2 != 0 {
+		return storage.ErrAvatarFormat
+	}
+	if typ == "image/png" && animatedPNG(bytes.NewReader(header), int64(len(header))) {
+		return storage.ErrAvatarFormat
+	}
+	return nil
+}
+
+func readAvatarHeader(ctx context.Context, ranged storage.RangeDriver, ref storage.Ref, size int64, typ string) ([]byte, error) {
+	// JPEG and PNG may need application or palette data. VP8, VP8L and
+	// VP8X carry dimensions in their first 30 bytes.
+	n := min(size, 64<<10)
+	if typ == "image/webp" {
+		n = min(size, 64)
+	}
+	body, err := ranged.OpenRange(ctx, ref, size, 0, n)
+	if err != nil {
+		return nil, ErrAvatarHeaderRead
+	}
+	defer body.Close()
+	header := make([]byte, n)
+	if _, err := io.ReadFull(body, header); err != nil {
+		return nil, ErrAvatarHeaderRead
+	}
+	return header, nil
 }

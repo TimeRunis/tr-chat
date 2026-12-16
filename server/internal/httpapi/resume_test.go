@@ -176,6 +176,9 @@ func TestAvatarResume(t *testing.T) {
 	}
 	profile := f.sendPart(t, token, url, "bytes 40-"+strconv.Itoa(buf.Len()-1)+"/"+total, buf.Bytes()[40:], 200)
 	path := profile["avatarUrl"].(string)
+	if got := begin(); got["state"] != "current" || got["avatarUrl"] != path || got["userId"] != profile["userId"] || got["uploadUrl"] != nil {
+		t.Fatal(got)
+	}
 	if got := f.request(t, "POST", addr["completeUrl"].(string), token, nil, 200); got["avatarUrl"] != path {
 		t.Fatal(got)
 	}

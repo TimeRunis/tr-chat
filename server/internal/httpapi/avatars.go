@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
@@ -12,7 +13,21 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func avatarFailure(w http.ResponseWriter, err error) {
+func avatarFailure(w http.ResponseWriter, stage string, err error) {
+	// Only local labels are safe here. Upstream errors may contain signed URLs.
+	var reason string
+	switch {
+	case errors.Is(err, media.ErrAvatarHeaderRead):
+		reason = "header_unavailable"
+	case errors.Is(err, media.ErrStorage):
+		reason = "storage_unavailable"
+	case errors.Is(err, storage.ErrPending):
+		reason = "upload_pending"
+	}
+	if reason != "" {
+		slog.Warn("头像上传未完成", "requestId", w.Header().Get("X-Request-ID"), "stage", stage, "reason", reason)
+	}
+
 	switch {
 	case errors.Is(err, storage.ErrAvatarFormat):
 		problem(w, 415, "FILE_TYPE_REJECTED", "头像需要有效的 JPEG、PNG 或静态 WebP 图片")

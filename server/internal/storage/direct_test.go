@@ -57,6 +57,9 @@ func TestSharePointDirectMetadataAndRange(t *testing.T) {
 		case "POST " + root + "folder:/" + key + ":/createUploadSession":
 			return reply(200, fmt.Sprintf(`{"uploadUrl":%q,"expirationDateTime":%q}`, up, expires)), nil
 		case "GET " + root + "folder:/" + key:
+			if r.URL.Query().Has("$select") {
+				t.Fatal("upload inspection must request the default driveItem")
+			}
 			if !available {
 				return reply(404, ""), nil
 			}

@@ -116,7 +116,9 @@ func (g *graph) Inspect(ctx context.Context, key string, size int64) (Metadata, 
 	if !validGraphKey(key) {
 		return Metadata{}, ErrMismatch
 	}
-	res, err := g.request(ctx, "GET", g.byPath(key)+"?$select=id,name,size,eTag,file,image", true, nil, 0, 0, 0)
+	// Use the default driveItem, as in Link. Some providers omit media
+	// properties when $select is used. Never persist a returned download URL.
+	res, err := g.request(ctx, "GET", g.byPath(key), true, nil, 0, 0, 0)
 	if err != nil {
 		return Metadata{}, err
 	}

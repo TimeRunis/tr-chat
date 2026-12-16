@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/TimeRunis/tr-chat/server/internal/auth"
+	"github.com/TimeRunis/tr-chat/server/internal/conversation"
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/media"
 	"github.com/TimeRunis/tr-chat/server/internal/storage"
+	"github.com/TimeRunis/tr-chat/server/internal/user"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -77,10 +79,16 @@ func (a *API) beginAvatar(w http.ResponseWriter, r *http.Request, s auth.Session
 	if !decode(w, r, &in) {
 		return
 	}
+	cid := avatarID(r)
 	a.transfer(w, r, func(ctx context.Context) {
-		u, err := a.Media.BeginAvatar(ctx, s, avatarID(r), in)
+		u, err := a.Media.BeginAvatar(ctx, s, cid, in)
 		if err != nil {
-			avatarFailure(w, err)
+			avatarFailure(w, "begin", err)
+			return
+		}
+		// A lost PUT or complete response makes the client repeat this POST.
+		if u.State == "current" {
+			a.avatarResult(ctx, w, s, cid, u.State)
 			return
 		}
 		success(w, struct {
@@ -144,11 +152,15 @@ func (a *API) putAvatar(w http.ResponseWriter, r *http.Request, s auth.Session) 
 	cid := avatarID(r)
 	a.transfer(w, r, func(ctx context.Context) {
 		d, err := a.Media.PutAvatar(ctx, s, cid, chi.URLParam(r, "upload"), chi.URLParam(r, "ticket"), chunk)
-		if err == nil && d.Ticket != "" {
+		if err != nil {
+			avatarFailure(w, "put", err)
+			return
+		}
+		if d.Ticket != "" {
 			progress(w, d)
 			return
 		}
-		a.avatarResult(ctx, w, s, cid, err)
+		a.avatarResult(ctx, w, s, cid, "")
 	})
 }
 
@@ -162,23 +174,25 @@ func (a *API) completeFile(w http.ResponseWriter, r *http.Request, s auth.Sessio
 func (a *API) completeAvatar(w http.ResponseWriter, r *http.Request, s auth.Session) {
 	cid := avatarID(r)
 	a.transfer(w, r, func(ctx context.Context) {
-		err := a.Media.CompleteAvatar(ctx, s, cid, chi.URLParam(r, "upload"))
-		a.avatarResult(ctx, w, s, cid, err)
+		if err := a.Media.CompleteAvatar(ctx, s, cid, chi.URLParam(r, "upload")); err != nil {
+			avatarFailure(w, "complete", err)
+			return
+		}
+		a.avatarResult(ctx, w, s, cid, "")
 	})
 }
 
-func (a *API) avatarResult(ctx context.Context, w http.ResponseWriter, s auth.Session, cid int64, err error) {
-	if err != nil {
-		avatarFailure(w, err)
-		return
-	}
+func (a *API) avatarResult(ctx context.Context, w http.ResponseWriter, s auth.Session, cid int64, state string) {
 	if cid > 0 {
 		group, err := a.Conversations.Summary(ctx, s.ID, cid)
 		if err != nil {
 			failure(w, err)
 			return
 		}
-		success(w, group)
+		success(w, struct {
+			conversation.Summary
+			State string `json:"state,omitempty"`
+		}{group, state})
 		return
 	}
 	profile, err := a.Users.Profile(ctx, s.ID)
@@ -187,5 +201,8 @@ func (a *API) avatarResult(ctx context.Context, w http.ResponseWriter, s auth.Se
 		return
 	}
 	profile.Online = a.Hub.Online(s.ID)
-	success(w, profile)
+	success(w, struct {
+		user.User
+		State string `json:"state,omitempty"`
+	}{profile, state})
 }

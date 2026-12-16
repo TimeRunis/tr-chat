@@ -76,11 +76,12 @@
 
 ### 头像处理与配额
 
-两类头像均由客户端处理成 **512×512 像素的静态 JPEG、PNG 或 WebP**。服务端保留原始字节，无需 FFmpeg。中转校验图片完整性、格式和尺寸。直传使用 Graph 返回的 MIME 类型、`image.width` 和 `image.height`，客户端须排除动图。
+两类头像均由客户端处理成 **512×512 像素的静态 JPEG、PNG 或 WebP**。服务端保留原始字节，无需 FFmpeg。中转校验图片完整性、格式和尺寸。直传时客户端须排除动图，服务端优先用 Graph 返回的类型和尺寸校验。缺少尺寸或类型为空、为 `application/octet-stream` 时，服务端通过 Range 读取文件头核验，WebP 最多读取 64 字节，JPEG 和 PNG 最多读取 64 KiB。
 
 - `files.avatars.maxBytes` 默认 `5MB`，上限 `32MB`。`maxConcurrent` 默认 2，范围 1 至 16。
 - 续传绑定原登录设备。替换期间新旧头像均占配额，失败时保留旧头像，成功后旧地址失效。
-- 格式错误返回 415，尺寸不符返回 `422 AVATAR_DIMENSIONS_INVALID`。远端尺寸暂不可用时返回 `409 UPLOAD_PENDING`，稍后重试 `completeUrl`。
+- 格式错误返回 415，尺寸不符返回 `422 AVATAR_DIMENSIONS_INVALID`。远端文件尚未就绪时返回 `409 UPLOAD_PENDING`，稍后重试 `completeUrl`。文件头读取失败返回 `503 STORAGE_UNAVAILABLE`，可重试确认。
+- 上传已生效且仍为当前头像时，用相同编号和参数重新申请会返回 `state=current` 以及带 `avatarUrl` 的个人资料或群摘要，无需重传。
 
 ## 2. 启用 SharePoint Online
 

@@ -31,6 +31,19 @@ func AvatarType(mediaType string) bool {
 	return mediaType == "image/png" || mediaType == "image/jpeg" || mediaType == "image/webp"
 }
 
+// AvatarHeader reads dimensions without decoding pixels or resizing the image.
+func AvatarHeader(src io.Reader) (string, error) {
+	cfg, format, err := image.DecodeConfig(src)
+	typ := "image/" + format
+	if err != nil || !AvatarType(typ) {
+		return "", ErrAvatarFormat
+	}
+	if cfg.Width != AvatarEdge || cfg.Height != AvatarEdge {
+		return "", ErrAvatarDimensions
+	}
+	return typ, nil
+}
+
 // Check the header before decoding. Decode only to reject broken images;
 // the caller writes the original bytes, including the original image format.
 func (s *Stores) ValidateAvatar(src io.ReaderAt, size int64) (string, error) {
@@ -43,16 +56,13 @@ func (s *Stores) ValidateAvatar(src io.ReaderAt, size int64) (string, error) {
 	default:
 		return "", ErrAvatarBusy
 	}
-	cfg, format, err := image.DecodeConfig(io.NewSectionReader(src, 0, size))
-	if err != nil || !AvatarType("image/"+format) {
-		return "", ErrAvatarFormat
-	}
-	if cfg.Width != AvatarEdge || cfg.Height != AvatarEdge {
-		return "", ErrAvatarDimensions
+	typ, err := AvatarHeader(io.NewSectionReader(src, 0, size))
+	if err != nil {
+		return "", err
 	}
 	img, _, err := image.Decode(io.NewSectionReader(src, 0, size))
 	if err != nil || img.Bounds().Size() != image.Pt(AvatarEdge, AvatarEdge) {
 		return "", ErrAvatarFormat
 	}
-	return "image/" + format, nil
+	return typ, nil
 }
