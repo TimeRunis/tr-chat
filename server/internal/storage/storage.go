@@ -20,6 +20,7 @@ type Config struct {
 	MaxTransfers   int                `json:"maxTransfers"`
 	ResumeTTL      string             `json:"resumeTTL"`
 	ReadyTTL       string             `json:"readyTTL"`
+	Retention      RetentionConfig    `json:"retention"`
 	Timeout        string             `json:"timeout"`
 	Paths          PathConfig         `json:"paths"`
 	Avatars        AvatarConfig       `json:"avatars"`
@@ -71,6 +72,7 @@ type Stores struct {
 	Targets                 map[string]Target
 	MaxBytes, Quota         int64
 	TTL, Timeout, ResumeTTL time.Duration
+	Retention               RetentionConfig
 	slots                   chan struct{}
 	Avatars                 AvatarConfig
 	avatarSlots             chan struct{}
@@ -102,6 +104,9 @@ func (b Backend) policies(id string) (Target, error) {
 
 // Validate transfer settings before opening the database or creating directories.
 func (cfg Config) ValidateTransfers() error {
+	if err := cfg.Retention.validate(); err != nil {
+		return err
+	}
 	if cfg.ResumeTTL != "" {
 		if ttl, err := time.ParseDuration(cfg.ResumeTTL); err != nil || ttl < time.Second {
 			return errors.New("files.resumeTTL 至少 1 秒")
@@ -116,6 +121,9 @@ func (cfg Config) ValidateTransfers() error {
 }
 
 func New(cfg Config, dir string) (*Stores, error) {
+	if err := cfg.Retention.validate(); err != nil {
+		return nil, err
+	}
 	ttl, e1 := time.ParseDuration(cfg.ReadyTTL)
 	timeout, e2 := time.ParseDuration(cfg.Timeout)
 	if e1 != nil || e2 != nil || ttl < time.Second || timeout < time.Second || timeout > 24*time.Hour ||
@@ -128,6 +136,7 @@ func New(cfg Config, dir string) (*Stores, error) {
 		return nil, err
 	}
 	s := &Stores{Targets: map[string]Target{}, MaxBytes: int64(cfg.MaxBytes), Quota: int64(cfg.UserQuotaBytes), TTL: ttl, Timeout: timeout, slots: make(chan struct{}, cfg.MaxTransfers), paths: paths}
+	s.Retention = cfg.Retention
 	s.ResumeTTL = ttl
 	if cfg.ResumeTTL != "" {
 		s.ResumeTTL, err = time.ParseDuration(cfg.ResumeTTL)

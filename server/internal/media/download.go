@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 
 	"github.com/TimeRunis/tr-chat/server/internal/core"
 	"github.com/TimeRunis/tr-chat/server/internal/storage"
@@ -24,10 +25,13 @@ func locateObject(stores *storage.Stores, configID, provider, objectRef string) 
 	return target.Driver, ref, nil
 }
 
-func (s *Service) visibleFile(ctx context.Context, uid, id int64) (query.Attachment, error) {
-	a, err := s.db.Read.DownloadFile(ctx, query.DownloadFileParams{ID: id, UserID: uid})
+func visibleFile(ctx context.Context, q *query.Queries, uid, id int64) (query.Attachment, error) {
+	a, err := q.DownloadFile(ctx, query.DownloadFileParams{ID: id, UserID: uid})
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, core.ErrNotFound
+	}
+	if err == nil && a.State != "bound" {
+		return a, ErrFileInvalid
 	}
 	return a, err
 }
@@ -36,6 +40,7 @@ func (s *Service) visibleFile(ctx context.Context, uid, id int64) (query.Attachm
 type SelectRange func(size int64) (start, length int64, ok bool)
 
 var ErrRange = errors.New("range not satisfiable")
+var ErrFileInvalid = errors.New("attachment is no longer available")
 
 // Content holds either a stream or a short-lived, already authorized URL.
 type Content struct {
@@ -46,11 +51,31 @@ type Content struct {
 }
 
 func (s *Service) Download(ctx context.Context, uid, id int64, thumbnail bool, selectRange SelectRange) (Content, error) {
-	a, err := s.visibleFile(ctx, uid, id)
+	a, err := visibleFile(ctx, s.db.Read, uid, id)
 	if err != nil {
 		return Content{}, err
 	}
-	return s.openContent(ctx, a.StorageConfigID, a.Provider, a.ObjectRef, a.ByteSize.Int64, a.MediaType, a.OriginalName, thumbnail, selectRange)
+	content, err := s.openContent(ctx, a.StorageConfigID, a.Provider, a.ObjectRef, a.ByteSize.Int64, a.MediaType, a.OriginalName, thumbnail, selectRange)
+	if err == nil || thumbnail {
+		return content, err
+	}
+	// A missing rendition or an expired temporary link is not proof that
+	// the original has disappeared. Recheck the stored object itself.
+	link, _ := errors.AsType[*storage.LinkError](err)
+	if errors.Is(err, os.ErrNotExist) || link != nil && link.Status == http.StatusNotFound {
+		exists, probeErr := s.objectExists(ctx, a.StorageConfigID, a.Provider, a.ObjectRef)
+		if probeErr == nil && !exists {
+			id := a.ID
+			if a.SharedObjectID.Valid {
+				id = a.SharedObjectID.Int64
+			}
+			if _, writeErr := s.invalidateObject(ctx, id, false); writeErr != nil {
+				return Content{}, writeErr
+			}
+			return Content{}, ErrFileInvalid
+		}
+	}
+	return content, err
 }
 
 func (s *Service) openContent(ctx context.Context, configID, provider, raw string, size int64, mediaType, name string, thumbnail bool, selectRange SelectRange) (Content, error) {
@@ -100,6 +125,9 @@ func (s *Service) openContent(ctx context.Context, configID, provider, raw strin
 	}
 	if errors.Is(err, storage.ErrNoThumbnail) {
 		return Content{}, core.ErrNotFound
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return Content{}, fmt.Errorf("%w: %w", ErrStorage, os.ErrNotExist)
 	}
 	if err != nil {
 		return Content{}, ErrStorage

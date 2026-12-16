@@ -43,7 +43,7 @@ func (q *Queries) PurgeDeletedDirectFiles(ctx context.Context, conversationID in
 
 const purgeDirectEvents = `-- name: PurgeDirectEvents :exec
 DELETE FROM outbox_event
-WHERE (event_type IN ('message.created','message.edited','message.recalled')
+WHERE (event_type IN ('message.created','message.edited','message.recalled','message.file_invalidated')
        AND resource_id IN (SELECT id FROM message WHERE conversation_id=?1))
    OR (event_type='read.updated' AND resource_id=?1)
 `

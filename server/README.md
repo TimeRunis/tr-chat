@@ -44,13 +44,14 @@
 
 ## 消息与会话
 
-WebSocket 连接路径为 `/ws/v1`。收到 `session.ready` 后同步会话。消息通过 HTTP 发送，WebSocket 推送 `message.created`、`message.edited`、`message.recalled` 和 `read.updated`。
+WebSocket 连接路径为 `/ws/v1`。收到 `session.ready` 后同步会话。消息通过 HTTP 发送，WebSocket 推送 `message.created`、`message.edited`、`message.recalled`、`message.file_invalidated` 和 `read.updated`。
 
 | 接口 | 请求与结果 |
 | --- | --- |
 | `GET /conversations` | 按最近活动时间倒序返回摘要。可用 `ids` 按逗号分隔查询最多 100 个会话，不能与 `cursor` 同用 |
 | `GET /sync/conversations` | 返回各会话的成员身份、可见范围、消息序号、变更序号和已读进度 |
 | `POST /conversations/{id}/messages` | 提交 `membershipId`、`clientMessageId`。文本用 `type=text` 和 `text`，正文非空，最多 16 KiB。附件用 `type=file` 和 `fileId`，见[上传与绑定](FILES.md#3-上传发送与下载) |
+| `POST /conversations/{id}/messages/forward` | [转发附件](FILES.md#转发附件)到目标会话。提交 `sourceFileId`（原消息的 `file.fileId`）、目标会话的 `membershipId` 和新的 `clientMessageId`。返回普通文件消息 |
 | `GET /conversations/{id}/messages` | 默认返回最新一页，按消息序号升序排列。向前翻页传 `beforeSeq`，向后补拉传 `afterSeq`，两者互斥且不含边界 |
 | `PUT /conversations/{id}/read` | 提交 `membershipId` 和 `readSeq`，返回已读位置和未读数 |
 
@@ -71,7 +72,9 @@ WebSocket 连接路径为 `/ws/v1`。收到 `session.ready` 后同步会话。�
 
 ### 多设备同步
 
-新增消息按 `latestSeq` 和 `afterSeq` 补拉。编辑、撤回使用独立递增的 `latestChangeSeq`，不改变会话排序。
+新增消息按 `latestSeq` 和 `afterSeq` 补拉。编辑、撤回和附件失效使用独立递增的 `latestChangeSeq`，不改变会话排序。
+
+[附件丢失或到期](FILES.md#附件清理)时，`message.file_invalidated` 携带当前 `membershipId` 和完整的 `message`。原消息的 `file.isInvalid` 变为 `true`，缺省为 `false`。消息序号、编辑时间和未读数保持不变。
 
 1. 重连后记录本次同步返回的 `latestChangeSeq`。从上次完成同步的变更序号请求 `/changes`，首次从 0 开始。
 2. 将 `nextCursor` 作为下一页 `afterChangeSeq`，全部处理完成后再保存本次目标序号。同一消息只返回最新状态，序号可能跳跃。

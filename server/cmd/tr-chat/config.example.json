@@ -19,6 +19,13 @@
     "timeout": "10m",          // 单次后端传输超时
     "resumeTTL": "24h",        // 本地和中转分片的续传窗口，每次确认分片后重新计时
     "readyTTL": "24h",         // 上传完成但尚未发消息时保留多久
+    "retention": {
+      // 仅处理已发送的附件，不影响个人头像和群头像
+      "checkMissing": false,   // 每天核查原件，确认丢失后标记失效并释放配额
+      "keepDays": 0,           // 0 关闭自动删除。正整数按首次上传起算，含已有文件，转发不续期
+      "runAt": "03:00",        // 每天执行时间，使用 paths.timeZone
+      "batchSize": 100         // 每批原件数，1 到 1000，分批处理至本轮结束
+    },
     "paths": {
       // 可用 {year}、{month}、{day}、{date}、{hour}、{userId} 等，路径只影响新文件
       "timeZone": "Asia/Shanghai",

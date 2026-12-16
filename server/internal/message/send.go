@@ -72,7 +72,11 @@ type MessageRequest struct {
 }
 
 // Encode a missing text or file field with an all-ones length marker.
-func (r MessageRequest) digest(cid int64) string {
+func (r MessageRequest) digest(cid int64, forward bool) string {
+	// Keep existing send digests stable and separate forwards from upload binds.
+	if forward {
+		r.Type = "forward"
+	}
 	h := sha256.New()
 	for _, v := range []string{strconv.FormatInt(cid, 10), r.Membership, r.Type, r.Text, r.FileID} {
 		if v == "" {
@@ -90,13 +94,17 @@ func validBody(text string) bool {
 }
 
 func (s *Service) Send(ctx context.Context, uid, cid int64, r MessageRequest) (Message, error) {
+	return s.send(ctx, uid, cid, r, nil)
+}
+
+func (s *Service) send(ctx context.Context, uid, cid int64, r MessageRequest, forwarder FileForwarder) (Message, error) {
 	fileID, _ := strconv.ParseInt(r.FileID, 10, 64)
 	validFile := r.Type == "file" && r.Text == "" && fileID > 0 && strconv.FormatInt(fileID, 10) == r.FileID
 	validText := r.Type == "text" && r.FileID == "" && validBody(r.Text)
-	if !core.ValidUUID(r.ClientID) || !core.ValidUUID(r.Membership) || !validFile && !validText {
+	if cid < 1 || !core.ValidUUID(r.ClientID) || !core.ValidUUID(r.Membership) || !validFile && !validText {
 		return Message{}, core.ErrInvalid
 	}
-	hash := r.digest(cid)
+	hash := r.digest(cid, forwarder != nil)
 	var m query.Message
 	err := s.db.WriteEvent(ctx, func(q *query.Queries) error {
 		member, err := access.Writer(ctx, q, uid, cid, r.Membership)
@@ -115,12 +123,9 @@ func (s *Service) Send(ctx context.Context, uid, cid int64, r MessageRequest) (M
 		}
 		now := time.Now().UnixMilli()
 		if validFile {
-			n, err := q.BindAttachment(ctx, query.BindAttachmentParams{ID: fileID, UploaderID: uid, ConversationID: cid, MembershipID: r.Membership, ExpiresAt: sql.NullInt64{Int64: now, Valid: true}})
+			fileID, err = r.bindFile(ctx, q, uid, cid, fileID, now, forwarder)
 			if err != nil {
 				return err
-			}
-			if n != 1 {
-				return ErrFile
 			}
 		}
 		seq, err := q.AdvanceConversation(ctx, query.AdvanceConversationParams{ID: cid, LastActivityAt: now})

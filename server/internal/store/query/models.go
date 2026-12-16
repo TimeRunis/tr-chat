@@ -27,6 +27,7 @@ type Attachment struct {
 	ExpiresAt       sql.NullInt64
 	CreatedAt       int64
 	IsAnimated      bool
+	SharedObjectID  sql.NullInt64
 }
 
 type Avatar struct {

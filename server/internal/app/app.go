@@ -50,6 +50,7 @@ func New(db *store.DB, mode auth.RegistrationMode, files *storage.Stores) *App {
 	if files != nil {
 		a.workers.Go(func() { files.CheckStartup(ctx, slog.Default()) })
 		a.workers.Go(func() { attachments.CleanFiles(ctx) })
+		a.workers.Go(func() { attachments.RunRetention(ctx) })
 	}
 	return a
 }

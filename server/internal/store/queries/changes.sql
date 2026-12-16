@@ -10,8 +10,10 @@ UPDATE message SET kind='text',body='',file_id=NULL,edited_at=NULL,recalled_at=?
 WHERE id=? AND recalled_at IS NULL RETURNING *;
 
 -- name: RetireAttachment :execrows
-UPDATE attachment SET state='deleting',lease_token=NULL,lease_until=0
-WHERE id=? AND state='bound';
+-- An expired attachment may already be in the cleanup worker's hands.
+UPDATE attachment SET state=CASE WHEN state='bound' THEN 'deleting' ELSE state END,
+    lease_until=CASE WHEN state='bound' THEN 0 ELSE lease_until END
+WHERE id=? AND state IN ('bound','deleting','deleted');
 
 -- name: MessageChanges :many
 SELECT msg.* FROM message msg

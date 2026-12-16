@@ -113,6 +113,10 @@ func (g *graph) readContent(ctx context.Context, ref Ref, suffix string, start, 
 			return nil, err
 		}
 	}
+	if suffix == "/content" && res.StatusCode == http.StatusNotFound {
+		res.Body.Close()
+		return nil, os.ErrNotExist
+	}
 	return res, nil
 }
 

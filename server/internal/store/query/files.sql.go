@@ -82,9 +82,9 @@ func (q *Queries) DeleteFileRecord(ctx context.Context, arg DeleteFileRecordPara
 }
 
 const downloadFile = `-- name: DownloadFile :one
-SELECT a.id, a.uploader_id, a.conversation_id, a.membership_id, a.client_upload_id, a.storage_config_id, a.provider, a.object_ref, a.original_name, a.media_type, a.byte_size, a.sha256, a.state, a.lease_token, a.lease_until, a.expires_at, a.created_at, a.is_animated FROM attachment a JOIN message msg ON msg.file_id=a.id AND msg.conversation_id=a.conversation_id
+SELECT a.id, a.uploader_id, a.conversation_id, a.membership_id, a.client_upload_id, a.storage_config_id, a.provider, a.object_ref, a.original_name, a.media_type, a.byte_size, a.sha256, a.state, a.lease_token, a.lease_until, a.expires_at, a.created_at, a.is_animated, a.shared_object_id FROM attachment a JOIN message msg ON msg.file_id=a.id AND msg.conversation_id=a.conversation_id
 JOIN conversation_member m ON m.conversation_id=msg.conversation_id
-WHERE a.id=? AND a.state='bound' AND m.user_id=? AND m.active=1 AND m.visible_from_seq<=msg.seq
+WHERE a.id=? AND m.user_id=? AND m.active=1 AND m.visible_from_seq<=msg.seq
 `
 
 type DownloadFileParams struct {
@@ -114,12 +114,13 @@ func (q *Queries) DownloadFile(ctx context.Context, arg DownloadFileParams) (Att
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.IsAnimated,
+		&i.SharedObjectID,
 	)
 	return i, err
 }
 
 const expiredFile = `-- name: ExpiredFile :one
-SELECT id, uploader_id, conversation_id, membership_id, client_upload_id, storage_config_id, provider, object_ref, original_name, media_type, byte_size, sha256, state, lease_token, lease_until, expires_at, created_at, is_animated FROM attachment a
+SELECT id, uploader_id, conversation_id, membership_id, client_upload_id, storage_config_id, provider, object_ref, original_name, media_type, byte_size, sha256, state, lease_token, lease_until, expires_at, created_at, is_animated, shared_object_id FROM attachment a
 WHERE (a.state='ready' AND a.expires_at<=?1) OR (a.state IN ('uploading','deleting') AND a.lease_until<=?1)
 ORDER BY a.id LIMIT 1
 `
@@ -146,6 +147,7 @@ func (q *Queries) ExpiredFile(ctx context.Context, nowMs sql.NullInt64) (Attachm
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.IsAnimated,
+		&i.SharedObjectID,
 	)
 	return i, err
 }
@@ -190,7 +192,9 @@ func (q *Queries) FailUpload(ctx context.Context, arg FailUploadParams) error {
 }
 
 const fileDetails = `-- name: FileDetails :many
-SELECT id,original_name,media_type,byte_size,is_animated FROM attachment WHERE state='bound' AND id IN (/*SLICE:ids*/?)
+SELECT a.id,a.original_name,a.media_type,a.byte_size,a.is_animated,a.state
+FROM attachment a JOIN message msg ON msg.file_id=a.id AND msg.conversation_id=a.conversation_id
+WHERE a.id IN (/*SLICE:ids*/?)
 `
 
 type FileDetailsRow struct {
@@ -199,6 +203,7 @@ type FileDetailsRow struct {
 	MediaType    string
 	ByteSize     sql.NullInt64
 	IsAnimated   bool
+	State        string
 }
 
 func (q *Queries) FileDetails(ctx context.Context, ids []int64) ([]FileDetailsRow, error) {
@@ -226,6 +231,7 @@ func (q *Queries) FileDetails(ctx context.Context, ids []int64) ([]FileDetailsRo
 			&i.MediaType,
 			&i.ByteSize,
 			&i.IsAnimated,
+			&i.State,
 		); err != nil {
 			return nil, err
 		}
@@ -241,7 +247,7 @@ func (q *Queries) FileDetails(ctx context.Context, ids []int64) ([]FileDetailsRo
 }
 
 const findUpload = `-- name: FindUpload :one
-SELECT id, uploader_id, conversation_id, membership_id, client_upload_id, storage_config_id, provider, object_ref, original_name, media_type, byte_size, sha256, state, lease_token, lease_until, expires_at, created_at, is_animated FROM attachment WHERE uploader_id=? AND client_upload_id=?
+SELECT id, uploader_id, conversation_id, membership_id, client_upload_id, storage_config_id, provider, object_ref, original_name, media_type, byte_size, sha256, state, lease_token, lease_until, expires_at, created_at, is_animated, shared_object_id FROM attachment WHERE uploader_id=? AND client_upload_id=?
 `
 
 type FindUploadParams struct {
@@ -271,13 +277,14 @@ func (q *Queries) FindUpload(ctx context.Context, arg FindUploadParams) (Attachm
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.IsAnimated,
+		&i.SharedObjectID,
 	)
 	return i, err
 }
 
 const finishUpload = `-- name: FinishUpload :one
 UPDATE attachment SET state='ready',object_ref=?,expires_at=?,media_type=?,is_animated=?,sha256=?,lease_token=NULL,lease_until=NULL
-WHERE id=? AND state='uploading' AND lease_token=? RETURNING id, uploader_id, conversation_id, membership_id, client_upload_id, storage_config_id, provider, object_ref, original_name, media_type, byte_size, sha256, state, lease_token, lease_until, expires_at, created_at, is_animated
+WHERE id=? AND state='uploading' AND lease_token=? RETURNING id, uploader_id, conversation_id, membership_id, client_upload_id, storage_config_id, provider, object_ref, original_name, media_type, byte_size, sha256, state, lease_token, lease_until, expires_at, created_at, is_animated, shared_object_id
 `
 
 type FinishUploadParams struct {
@@ -320,6 +327,7 @@ func (q *Queries) FinishUpload(ctx context.Context, arg FinishUploadParams) (Att
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.IsAnimated,
+		&i.SharedObjectID,
 	)
 	return i, err
 }
@@ -337,22 +345,52 @@ func (q *Queries) ForgetPurgedDirectFile(ctx context.Context, id int64) error {
 	return err
 }
 
+const forwardAttachment = `-- name: ForwardAttachment :one
+INSERT INTO attachment(uploader_id,conversation_id,membership_id,client_upload_id,storage_config_id,provider,
+    object_ref,original_name,media_type,byte_size,sha256,is_animated,state,created_at,shared_object_id)
+SELECT ?1,?2,?3,?4,a.storage_config_id,a.provider,
+    a.object_ref,a.original_name,a.media_type,a.byte_size,a.sha256,a.is_animated,'bound',a.created_at,coalesce(a.shared_object_id,a.id)
+FROM attachment a WHERE a.id=?5 AND a.state='bound'
+RETURNING id
+`
+
+type ForwardAttachmentParams struct {
+	SenderID     int64
+	TargetID     int64
+	MembershipID string
+	InternalID   string
+	SourceID     int64
+}
+
+func (q *Queries) ForwardAttachment(ctx context.Context, arg ForwardAttachmentParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, forwardAttachment,
+		arg.SenderID,
+		arg.TargetID,
+		arg.MembershipID,
+		arg.InternalID,
+		arg.SourceID,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const groupFiles = `-- name: GroupFiles :many
 WITH files AS (
     SELECT msg.id AS message_id,msg.seq,msg.sender_id,msg.created_at,u.display_name,
-           a.id AS file_id,a.original_name,a.byte_size,a.media_type,a.is_animated,
+           a.id AS file_id,a.original_name,a.byte_size,a.media_type,a.is_animated,a.state,
            CAST(CASE WHEN a.media_type LIKE 'image/%' THEN 'image'
                      WHEN a.media_type LIKE 'video/%' THEN 'video'
                      ELSE 'file' END AS TEXT) AS category
     FROM message msg
     JOIN attachment a ON a.id=msg.file_id AND a.conversation_id=msg.conversation_id
     JOIN chat_user u ON u.id=msg.sender_id
-    WHERE msg.conversation_id=?3 AND msg.file_id IS NOT NULL AND a.state='bound'
+    WHERE msg.conversation_id=?3 AND msg.file_id IS NOT NULL
       AND msg.seq>=?4 AND msg.seq<?5
       AND EXISTS (SELECT 1 FROM conversation_member m WHERE m.conversation_id=?3
                   AND m.membership_id=?6 AND m.active=1)
 )
-SELECT message_id, seq, sender_id, created_at, display_name, file_id, original_name, byte_size, media_type, is_animated, category FROM files WHERE CAST(?1 AS TEXT)='all' OR category=?1
+SELECT message_id, seq, sender_id, created_at, display_name, file_id, original_name, byte_size, media_type, is_animated, state, category FROM files WHERE CAST(?1 AS TEXT)='all' OR category=?1
 ORDER BY seq DESC LIMIT ?2
 `
 
@@ -376,6 +414,7 @@ type GroupFilesRow struct {
 	ByteSize     sql.NullInt64
 	MediaType    string
 	IsAnimated   bool
+	State        string
 	Category     string
 }
 
@@ -406,6 +445,7 @@ func (q *Queries) GroupFiles(ctx context.Context, arg GroupFilesParams) ([]Group
 			&i.ByteSize,
 			&i.MediaType,
 			&i.IsAnimated,
+			&i.State,
 			&i.Category,
 		); err != nil {
 			return nil, err
@@ -419,6 +459,21 @@ func (q *Queries) GroupFiles(ctx context.Context, arg GroupFilesParams) ([]Group
 		return nil, err
 	}
 	return items, nil
+}
+
+const hasOtherFileReference = `-- name: HasOtherFileReference :one
+SELECT EXISTS (
+    SELECT 1 FROM attachment current JOIN attachment other
+        ON coalesce(other.shared_object_id,other.id)=coalesce(current.shared_object_id,current.id)
+    WHERE current.id=?1 AND other.id!=current.id AND other.state IN ('bound','deleting')
+)
+`
+
+func (q *Queries) HasOtherFileReference(ctx context.Context, id int64) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasOtherFileReference, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const pendingUploadRefs = `-- name: PendingUploadRefs :many
@@ -479,7 +534,7 @@ func (q *Queries) SaveFileProgress(ctx context.Context, arg SaveFileProgressPara
 const startUpload = `-- name: StartUpload :one
 INSERT INTO attachment(uploader_id,conversation_id,membership_id,client_upload_id,storage_config_id,provider,object_ref,
  original_name,media_type,byte_size,sha256,is_animated,state,lease_token,lease_until,created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'uploading',?,?,?) RETURNING id, uploader_id, conversation_id, membership_id, client_upload_id, storage_config_id, provider, object_ref, original_name, media_type, byte_size, sha256, state, lease_token, lease_until, expires_at, created_at, is_animated
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'uploading',?,?,?) RETURNING id, uploader_id, conversation_id, membership_id, client_upload_id, storage_config_id, provider, object_ref, original_name, media_type, byte_size, sha256, state, lease_token, lease_until, expires_at, created_at, is_animated, shared_object_id
 `
 
 type StartUploadParams struct {
@@ -538,13 +593,18 @@ func (q *Queries) StartUpload(ctx context.Context, arg StartUploadParams) (Attac
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.IsAnimated,
+		&i.SharedObjectID,
 	)
 	return i, err
 }
 
 const storageUsage = `-- name: StorageUsage :one
 SELECT CAST(
-    coalesce((SELECT sum(a.byte_size) FROM attachment a WHERE a.uploader_id=?1 AND a.state!='deleted'),0)
+    coalesce((SELECT sum(objects.size) FROM (
+        SELECT max(a.byte_size) AS size FROM attachment a
+        WHERE a.uploader_id=?1 AND a.state!='deleted'
+        GROUP BY coalesce(a.shared_object_id,a.id)
+    ) objects),0)
   + coalesce((SELECT sum(v.byte_size) FROM avatar v WHERE v.user_id=?1),0)
   AS INTEGER)
 `

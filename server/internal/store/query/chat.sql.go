@@ -588,7 +588,7 @@ func (q *Queries) Older(ctx context.Context, arg OlderParams) ([]Message, error)
 const pending = `-- name: Pending :many
 SELECT id, resource_id, event_type, recipient_id, membership_id, created_at,
     CAST(coalesce((SELECT i.state FROM conversation_invitation i WHERE i.id=outbox_event.resource_id AND event_type='invitation.changed'),'') AS TEXT) AS invitation_state
-FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','message.edited','message.recalled','read.updated','conversation.changed','profile.changed','invitation.changed','join_request.changed')
+FROM outbox_event WHERE state='pending' AND event_type IN ('message.created','message.edited','message.recalled','message.file_invalidated','read.updated','conversation.changed','profile.changed','invitation.changed','join_request.changed')
 AND available_at<=? ORDER BY available_at,id LIMIT 32
 `
 

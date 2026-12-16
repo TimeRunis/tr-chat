@@ -4,7 +4,7 @@ WHERE m.conversation_id=? AND m.user_id=? AND m.membership_id=? AND c.kind='dire
 
 -- name: PurgeDirectEvents :exec
 DELETE FROM outbox_event
-WHERE (event_type IN ('message.created','message.edited','message.recalled')
+WHERE (event_type IN ('message.created','message.edited','message.recalled','message.file_invalidated')
        AND resource_id IN (SELECT id FROM message WHERE conversation_id=sqlc.arg(cid)))
    OR (event_type='read.updated' AND resource_id=sqlc.arg(cid));
 

@@ -27,6 +27,19 @@ func (a *API) send(w http.ResponseWriter, r *http.Request, s auth.Session) {
 	success(w, m)
 }
 
+func (a *API) forwardFile(w http.ResponseWriter, r *http.Request, s auth.Session) {
+	var req message.ForwardRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	m, err := a.Messages.ForwardFile(r.Context(), s.ID, pathID(r), req, a.Media)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	success(w, m)
+}
+
 func (a *API) history(w http.ResponseWriter, r *http.Request, s auth.Session) {
 	cid := pathID(r)
 	q := r.URL.Query()

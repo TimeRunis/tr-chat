@@ -42,6 +42,7 @@ func Read(path string, configTemplate []byte) (Config, error) {
 	cfg.Files.Thumbnails = defaults.Files.Thumbnails
 	cfg.Files.Avatars = defaults.Files.Avatars
 	cfg.Files.Paths = defaults.Files.Paths
+	cfg.Files.Retention = defaults.Files.Retention
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return cfg, err

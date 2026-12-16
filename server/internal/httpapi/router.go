@@ -102,6 +102,7 @@ func (a *API) Router() http.Handler {
 			r.Get("/conversations/{id}/uploads/{upload}", a.auth(a.uploadStatus))
 			r.Get("/files/{file}/content", a.auth(a.download))
 			r.Get("/files/{file}/thumbnail", a.auth(a.thumbnail))
+			r.Post("/conversations/{id}/messages/forward", a.auth(a.forwardFile))
 		}
 		r.Get("/conversations/{id}/messages", a.auth(a.history))
 		r.Post("/conversations/{id}/messages", a.auth(a.send))

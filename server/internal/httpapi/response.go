@@ -65,6 +65,8 @@ func failure(w http.ResponseWriter, err error) {
 	case errors.Is(err, storage.ErrPending):
 		w.Header().Set("Retry-After", "2")
 		problem(w, 409, "UPLOAD_PENDING", "文件或图片尺寸尚未就绪，请稍后重新确认")
+	case errors.Is(err, media.ErrFileInvalid):
+		problem(w, 410, "FILE_INVALID", "附件已失效")
 	case errors.Is(err, media.ErrStorage):
 		problem(w, 503, "STORAGE_UNAVAILABLE", "附件存储暂时不可用")
 	case errors.Is(err, message.ErrFile):

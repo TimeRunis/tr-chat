@@ -39,6 +39,41 @@ func TestBootstrapConfig(t *testing.T) {
 	}
 }
 
+func TestRetentionConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{
+		{`{}`, true},
+		{`{"retention":{"keepDays":30,"checkMissing":true}}`, true},
+		{`{"retention":{"keepDays":-1}}`, false},
+		{`{"retention":{"keepDays":999999}}`, false},
+		{`{"retention":{"batchSize":0}}`, false},
+		{`{"retention":{"batchSize":1001}}`, false},
+		{`{"retention":{"runAt":"24:00"}}`, false},
+		{`{"retention":{"runAt":"3:00"}}`, false},
+	} {
+		if err := os.WriteFile(path, []byte(`{"files":`+tc.raw+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := readConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Files.ValidateTransfers(); (err == nil) != tc.valid {
+			t.Fatal(tc.raw, err)
+		}
+		if tc.valid {
+			got := cfg.Files.Retention
+			if got.RunAt != "03:00" || got.BatchSize != 100 || got.CheckMissing != (tc.raw != "{}") ||
+				tc.raw == "{}" && got.KeepDays != 0 || tc.raw != "{}" && got.KeepDays != 30 {
+				t.Fatal(tc.raw, got)
+			}
+		}
+	}
+}
+
 func TestThumbnailDefaultsAndOverrides(t *testing.T) {
 	template, err := readConfig("config.example.json")
 	if err != nil {

@@ -56,7 +56,7 @@ func (s *Dispatcher) dispatchBatch(ctx context.Context, notify Notify) (bool, er
 	for _, e := range rows {
 		ids = append(ids, e.ID)
 		switch e.EventType {
-		case "message.created", "message.edited", "message.recalled":
+		case "message.created", "message.edited", "message.recalled", "message.file_invalidated":
 			if err := s.dispatchMessage(ctx, e, notify); err != nil {
 				return false, err
 			}

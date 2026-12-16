@@ -112,7 +112,11 @@ func (s *Service) renewDirect(ctx context.Context, state, config, provider, raw 
 }
 
 func (s *Service) cleanOne(ctx context.Context) (bool, error) {
-	now := store.Millis(time.Now())
+	return s.cleanOneAt(ctx, time.Now())
+}
+
+func (s *Service) cleanOneAt(ctx context.Context, at time.Time) (bool, error) {
+	now := store.Millis(at)
 	a, err := s.db.Read.ExpiredFile(ctx, now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -122,28 +126,40 @@ func (s *Service) cleanOne(ctx context.Context) (bool, error) {
 	}
 	progress, extended := s.renewDirect(ctx, a.State, a.StorageConfigID, a.Provider, a.ObjectRef, a.ByteSize.Int64)
 	lease := store.Present(uuid.NewString())
-	var claimed int64
+	finish := func(q *query.Queries) error {
+		if err := q.DeleteFileRecord(ctx, query.DeleteFileRecordParams{ID: a.ID, LeaseToken: lease}); err != nil {
+			return err
+		}
+		return q.ForgetPurgedDirectFile(ctx, a.ID)
+	}
+	var deleteObject bool
 	err = s.db.Write(ctx, func(q *query.Queries) error {
 		if extended.Valid {
 			return q.ExtendFileLease(ctx, query.ExtendFileLeaseParams{ID: a.ID, Original: a.ObjectRef, NowMs: now, Progress: progress, Until: extended})
 		}
-		var err error
-		claimed, err = q.ClaimExpiredFile(ctx, query.ClaimExpiredFileParams{ID: a.ID, Original: a.ObjectRef, Until: store.Millis(time.Now().Add(s.stores.Timeout + time.Minute)), Token: lease, NowMs: now})
-		return err
+		claimed, err := q.ClaimExpiredFile(ctx, query.ClaimExpiredFileParams{ID: a.ID, Original: a.ObjectRef, Until: store.Millis(time.Now().Add(s.stores.Timeout + time.Minute)), Token: lease, NowMs: now})
+		if err != nil || claimed != 1 {
+			return err
+		}
+		// Drop a shared reference atomically. Count other pending deletions
+		// too, so exactly one last row remains responsible for provider I/O.
+		shared, err := q.HasOtherFileReference(ctx, a.ID)
+		if err != nil {
+			return err
+		}
+		if shared {
+			return finish(q)
+		}
+		deleteObject = true
+		return nil
 	})
-	if err != nil || claimed != 1 {
+	if err != nil || !deleteObject {
 		return err == nil, err
 	}
 	if err := s.deleteObject(ctx, a.StorageConfigID, a.Provider, a.ObjectRef, a.ByteSize.Int64); err != nil {
 		return true, err
 	}
-	return true, s.db.Write(ctx, func(q *query.Queries) error {
-		if err := q.DeleteFileRecord(ctx, query.DeleteFileRecordParams{ID: a.ID, LeaseToken: lease}); err != nil {
-			return err
-		}
-		// Keep upload idempotency records only while the original direct membership is valid.
-		return q.ForgetPurgedDirectFile(ctx, a.ID)
-	})
+	return true, s.db.Write(ctx, finish)
 }
 
 func (s *Service) cleanAvatar(ctx context.Context) (bool, error) {

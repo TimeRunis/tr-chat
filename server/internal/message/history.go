@@ -44,13 +44,17 @@ func (s *Service) History(ctx context.Context, uid, cid, before, after, limit in
 	if after < 0 {
 		slices.Reverse(out.Items)
 	}
+	return out, s.populatePage(ctx, out.Items)
+}
+
+func (s *Service) populatePage(ctx context.Context, items []Message) error {
 	var files []*Message
-	for i := range out.Items {
-		if out.Items[i].File != nil {
-			files = append(files, &out.Items[i])
+	for i := range items {
+		if items[i].File != nil {
+			files = append(files, &items[i])
 		}
 	}
-	return out, s.PopulateFiles(ctx, files)
+	return s.PopulateFiles(ctx, files)
 }
 
 // Changes returns only the current version of a changed message, never old content.
@@ -77,5 +81,6 @@ func (s *Service) Changes(ctx context.Context, uid, cid, after, limit int64) (co
 	for i, row := range rows {
 		items[i] = FromRow(row)
 	}
-	return core.TrimPage(items, limit, func(m Message) string { return strconv.FormatInt(m.ChangeSeq, 10) }), nil
+	out = core.TrimPage(items, limit, func(m Message) string { return strconv.FormatInt(m.ChangeSeq, 10) })
+	return out, s.populatePage(ctx, out.Items)
 }

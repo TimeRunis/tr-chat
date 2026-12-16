@@ -193,10 +193,12 @@ func (q *Queries) RecallMessage(ctx context.Context, arg RecallMessageParams) (M
 }
 
 const retireAttachment = `-- name: RetireAttachment :execrows
-UPDATE attachment SET state='deleting',lease_token=NULL,lease_until=0
-WHERE id=? AND state='bound'
+UPDATE attachment SET state=CASE WHEN state='bound' THEN 'deleting' ELSE state END,
+    lease_until=CASE WHEN state='bound' THEN 0 ELSE lease_until END
+WHERE id=? AND state IN ('bound','deleting','deleted')
 `
 
+// An expired attachment may already be in the cleanup worker's hands.
 func (q *Queries) RetireAttachment(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.ExecContext(ctx, retireAttachment, id)
 	if err != nil {

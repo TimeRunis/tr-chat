@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/TimeRunis/tr-chat/server/internal/core"
+	"github.com/TimeRunis/tr-chat/server/internal/store/query"
 )
 
 var ErrFile = errors.New("attachment not ready or already used")
@@ -16,6 +17,44 @@ type File struct {
 	Size       int64  `json:"size,string"`
 	MediaType  string `json:"mediaType"`
 	IsAnimated bool   `json:"isAnimated"`
+	IsInvalid  bool   `json:"isInvalid,omitempty"`
+}
+
+type ForwardRequest struct {
+	SourceFileID string `json:"sourceFileId"`
+	Membership   string `json:"membershipId"`
+	ClientID     string `json:"clientMessageId"`
+}
+
+// The media service checks source visibility and quota in the send transaction.
+type FileForwarder interface {
+	ForwardAttachment(context.Context, *query.Queries, query.ForwardAttachmentParams) (int64, error)
+}
+
+func (s *Service) ForwardFile(ctx context.Context, uid, cid int64, r ForwardRequest, files FileForwarder) (Message, error) {
+	if files == nil {
+		return Message{}, core.ErrInvalid
+	}
+	return s.send(ctx, uid, cid, MessageRequest{
+		Membership: r.Membership, ClientID: r.ClientID, Type: "file", FileID: r.SourceFileID,
+	}, files)
+}
+
+func (r MessageRequest) bindFile(ctx context.Context, q *query.Queries, uid, cid, id, now int64, forwarder FileForwarder) (int64, error) {
+	if forwarder != nil {
+		return forwarder.ForwardAttachment(ctx, q, query.ForwardAttachmentParams{
+			SenderID: uid, TargetID: cid, MembershipID: r.Membership, SourceID: id,
+			InternalID: "forward:" + r.Membership + ":" + r.ClientID,
+		})
+	}
+	n, err := q.BindAttachment(ctx, query.BindAttachmentParams{
+		ID: id, UploaderID: uid, ConversationID: cid, MembershipID: r.Membership,
+		ExpiresAt: sql.NullInt64{Int64: now, Valid: true},
+	})
+	if err == nil && n != 1 {
+		return 0, ErrFile
+	}
+	return id, err
 }
 
 // Load all attachment metadata for a history or conversation page together.
@@ -35,7 +74,7 @@ func (s *Service) PopulateFiles(ctx context.Context, messages []*Message) error 
 	}
 	files := map[int64]*File{}
 	for _, r := range rows {
-		files[r.ID] = &File{ID: r.ID, Name: r.OriginalName, Size: r.ByteSize.Int64, MediaType: r.MediaType, IsAnimated: r.IsAnimated}
+		files[r.ID] = &File{ID: r.ID, Name: r.OriginalName, Size: r.ByteSize.Int64, MediaType: r.MediaType, IsAnimated: r.IsAnimated, IsInvalid: r.State != "bound"}
 	}
 	for _, m := range messages {
 		if m.File == nil {
