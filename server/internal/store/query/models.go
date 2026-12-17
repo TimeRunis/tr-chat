@@ -28,6 +28,8 @@ type Attachment struct {
 	CreatedAt       int64
 	IsAnimated      bool
 	SharedObjectID  sql.NullInt64
+	StickerFileID   sql.NullInt64
+	ClientSha256    sql.NullString
 }
 
 type Avatar struct {
@@ -78,4 +80,24 @@ type Message struct {
 	EditedAt        sql.NullInt64
 	RecalledAt      sql.NullInt64
 	RecalledBy      sql.NullInt64
+}
+
+type StickerFavorite struct {
+	ID            int64
+	UserID        int64
+	StickerFileID int64
+	CreatedAt     int64
+}
+
+type StickerFile struct {
+	ID              int64
+	Sha256          string
+	StorageConfigID string
+	Provider        string
+	ObjectRef       string
+	MediaType       string
+	ByteSize        int64
+	IsAnimated      bool
+	LeaseUntil      sql.NullInt64
+	UnfavoritedAt   sql.NullInt64
 }

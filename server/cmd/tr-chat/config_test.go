@@ -39,6 +39,36 @@ func TestBootstrapConfig(t *testing.T) {
 	}
 }
 
+func TestStickerConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	for _, tc := range []struct {
+		files       string
+		count, size int64
+	}{
+		{`{}`, 100, 1 << 20},
+		{`{"stickers":{"maxCount":12}}`, 12, 1 << 20},
+		{`{"stickers":{"maxBytes":"512KB"}}`, 100, 512 << 10},
+		{`{"stickers":{"maxCount":0}}`, 0, 0},
+		{`{"stickers":{"keepDays":-1}}`, 0, 0},
+		{`{"stickers":{"maxBytes":"2MB"}}`, 0, 0},
+	} {
+		if err := os.WriteFile(path, []byte(`{"files":`+tc.files+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := readConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cfg.Files.ValidateTransfers(); (err == nil) != (tc.count > 0) {
+			t.Fatal(tc.files, err)
+		}
+		got := cfg.Files.Stickers
+		if tc.count > 0 && (got.MaxCount != tc.count || int64(got.MaxBytes) != tc.size || got.KeepDays != 30 || cfg.Files.Paths.Sticker != "stickers") {
+			t.Fatal(tc.files, got, cfg.Files.Paths.Sticker)
+		}
+	}
+}
+
 func TestRetentionConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	for _, tc := range []struct {

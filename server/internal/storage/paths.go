@@ -19,6 +19,7 @@ type PathConfig struct {
 	TimeZone    string `json:"timeZone"`
 	Avatar      string `json:"avatar"`
 	GroupAvatar string `json:"groupAvatar"`
+	Sticker     string `json:"sticker"`
 	Image       string `json:"image"`
 	Video       string `json:"video"`
 	File        string `json:"file"`
@@ -40,9 +41,12 @@ func newObjectPaths(cfg PathConfig) (objectPaths, error) {
 	if err != nil || cfg.TimeZone == "" {
 		return objectPaths{}, fmt.Errorf("files.paths.timeZone 无效 %q", cfg.TimeZone)
 	}
+	if cfg.Sticker == "" {
+		cfg.Sticker = "stickers"
+	}
 	p := objectPaths{cfg, zone}
 	// Check even unused categories at startup, including space for 64-bit IDs.
-	for _, kind := range []string{"avatar", "groupAvatar", "image", "video", "file"} {
+	for _, kind := range []string{"avatar", "groupAvatar", "sticker", "image", "video", "file"} {
 		if _, err := p.directory(kind, math.MaxInt64, math.MaxInt64, time.Now()); err != nil {
 			return objectPaths{}, err
 		}
@@ -57,6 +61,8 @@ func (p objectPaths) directory(kind string, uid, cid int64, at time.Time) (strin
 		pattern = p.Avatar
 	case "groupAvatar":
 		pattern = p.GroupAvatar
+	case "sticker":
+		pattern = p.Sticker
 	case "image":
 		pattern = p.Image
 	case "video":
@@ -70,7 +76,7 @@ func (p objectPaths) directory(kind string, uid, cid int64, at time.Time) (strin
 		"{hour}", t.Format("15"), "{minute}", t.Format("04"), "{second}", t.Format("05"),
 		"{date}", t.Format("2006-01-02"), "{category}", kind, "{userId}", strconv.FormatInt(uid, 10),
 	}
-	if kind != "avatar" {
+	if kind != "avatar" && kind != "sticker" {
 		vars = append(vars, "{conversationId}", strconv.FormatInt(cid, 10))
 	}
 	dir := strings.NewReplacer(vars...).Replace(pattern)
@@ -109,6 +115,10 @@ func (s *Stores) AvatarKey(uid, cid int64, mediaType string, at time.Time) (stri
 		return s.objectKey("groupAvatar", mediaType, uid, cid, at)
 	}
 	return s.objectKey("avatar", mediaType, uid, 0, at)
+}
+
+func (s *Stores) StickerKey(mediaType string, uid int64, at time.Time) (string, error) {
+	return s.objectKey("sticker", mediaType, uid, 0, at)
 }
 
 func (s *Stores) AttachmentKey(mediaType string, uid, cid int64, at time.Time) (string, error) {

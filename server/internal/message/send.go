@@ -65,6 +65,7 @@ func FromRow(m query.Message) Message {
 
 type MessageRequest struct {
 	FileID     string `json:"fileId"`
+	StickerID  string `json:"stickerId"`
 	Membership string `json:"membershipId"`
 	ClientID   string `json:"clientMessageId"`
 	Type       string `json:"type"`
@@ -98,8 +99,19 @@ func (s *Service) Send(ctx context.Context, uid, cid int64, r MessageRequest) (M
 }
 
 func (s *Service) send(ctx context.Context, uid, cid int64, r MessageRequest, forwarder FileForwarder) (Message, error) {
+	// Sticker IDs are private. Resolve them inside the send transaction and
+	// only expose the resulting conversation-scoped file ID to recipients.
+	kind := r.Type
+	if r.Type == "sticker" {
+		if r.FileID != "" {
+			return Message{}, core.ErrInvalid
+		}
+		kind, r.FileID = "file", r.StickerID
+	} else if r.StickerID != "" {
+		return Message{}, core.ErrInvalid
+	}
 	fileID, _ := strconv.ParseInt(r.FileID, 10, 64)
-	validFile := r.Type == "file" && r.Text == "" && fileID > 0 && strconv.FormatInt(fileID, 10) == r.FileID
+	validFile := kind == "file" && r.Text == "" && fileID > 0 && strconv.FormatInt(fileID, 10) == r.FileID
 	validText := r.Type == "text" && r.FileID == "" && validBody(r.Text)
 	if cid < 1 || !core.ValidUUID(r.ClientID) || !core.ValidUUID(r.Membership) || !validFile && !validText {
 		return Message{}, core.ErrInvalid
@@ -137,7 +149,7 @@ func (s *Service) send(ctx context.Context, uid, cid int64, r MessageRequest, fo
 			return err
 		}
 		m, err = q.InsertMessage(ctx, query.InsertMessageParams{
-			Kind: r.Type, ConversationID: cid, Seq: seq, SenderID: uid, MembershipID: r.Membership,
+			Kind: kind, ConversationID: cid, Seq: seq, SenderID: uid, MembershipID: r.Membership,
 			SenderOrdinal: ordinal, ClientMessageID: r.ClientID, RequestDigest: hash, CreatedAt: now,
 			Body: sql.NullString{String: r.Text, Valid: validText}, FileID: sql.NullInt64{Int64: fileID, Valid: validFile},
 		})

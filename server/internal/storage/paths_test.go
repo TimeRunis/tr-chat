@@ -16,7 +16,8 @@ import (
 func pathSettings() PathConfig {
 	return PathConfig{
 		TimeZone: "Asia/Shanghai", Avatar: "avatars/{userId}", GroupAvatar: "group-avatars/{conversationId}",
-		Image: "images/{year}/{month}/{day}", Video: "视频 库/{date}/{hour}-{minute}-{second}",
+		Sticker: "表情包/{year}/{month}/{userId}",
+		Image:   "images/{year}/{month}/{day}", Video: "视频 库/{date}/{hour}-{minute}-{second}",
 		File: "{category}/{conversationId}/user-{userId}",
 	}
 }
@@ -35,6 +36,7 @@ func TestPathExpansion(t *testing.T) {
 			{"application/pdf", "file/45/user-12", ""},
 			{"avatar", "avatars/12", ".png"},
 			{"groupAvatar", "group-avatars/45", ".png"},
+			{"sticker", "表情包/2027/01/12", ".gif"},
 		} {
 			var key string
 			var err error
@@ -43,6 +45,8 @@ func TestPathExpansion(t *testing.T) {
 				key, err = s.AvatarKey(12, 0, "image/png", at)
 			case "groupAvatar":
 				key, err = s.AvatarKey(12, 45, "image/png", at)
+			case "sticker":
+				key, err = s.StickerKey("image/gif", 12, at)
 			default:
 				key, err = s.AttachmentKey(tc.media, 12, 45, at)
 			}

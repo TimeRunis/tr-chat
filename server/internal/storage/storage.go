@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +25,28 @@ type Config struct {
 	Timeout        string             `json:"timeout"`
 	Paths          PathConfig         `json:"paths"`
 	Avatars        AvatarConfig       `json:"avatars"`
+	Stickers       StickerConfig      `json:"stickers"`
 	Thumbnails     ThumbnailConfig    `json:"thumbnails"`
 	Backends       map[string]Backend `json:"backends"`
+}
+
+type StickerConfig struct {
+	MaxBytes Size  `json:"maxBytes"`
+	MaxCount int64 `json:"maxCount"`
+	KeepDays int   `json:"keepDays"`
+}
+
+func (c StickerConfig) validate() error {
+	if c.MaxBytes < 1 || c.MaxBytes > 1<<20 {
+		return errors.New("files.stickers.maxBytes 必须大于 0 且不超过 1MB")
+	}
+	if c.MaxCount < 1 {
+		return errors.New("files.stickers.maxCount 必须为正整数")
+	}
+	if c.KeepDays < 0 || c.KeepDays > int(math.MaxInt64/(24*time.Hour)) {
+		return errors.New("files.stickers.keepDays 超出有效范围")
+	}
+	return nil
 }
 
 type Backend struct {
@@ -75,6 +96,7 @@ type Stores struct {
 	Retention               RetentionConfig
 	slots                   chan struct{}
 	Avatars                 AvatarConfig
+	Stickers                StickerConfig
 	avatarSlots             chan struct{}
 	paths                   objectPaths
 	thumbnails              *thumbnailCache
@@ -104,6 +126,9 @@ func (b Backend) policies(id string) (Target, error) {
 
 // Validate transfer settings before opening the database or creating directories.
 func (cfg Config) ValidateTransfers() error {
+	if err := cfg.Stickers.validate(); err != nil {
+		return err
+	}
 	if err := cfg.Retention.validate(); err != nil {
 		return err
 	}
@@ -121,6 +146,12 @@ func (cfg Config) ValidateTransfers() error {
 }
 
 func New(cfg Config, dir string) (*Stores, error) {
+	if cfg.Stickers == (StickerConfig{}) {
+		cfg.Stickers = StickerConfig{MaxBytes: 1 << 20, MaxCount: 100, KeepDays: 30}
+	}
+	if err := cfg.Stickers.validate(); err != nil {
+		return nil, err
+	}
 	if err := cfg.Retention.validate(); err != nil {
 		return nil, err
 	}
@@ -149,6 +180,7 @@ func New(cfg Config, dir string) (*Stores, error) {
 		return nil, errors.New("请检查 files.avatars 的大小和并发配置")
 	}
 	s.Avatars = a
+	s.Stickers = cfg.Stickers
 	s.avatarSlots = make(chan struct{}, a.MaxConcurrent)
 	if cfg.Thumbnails.Enabled {
 		cache, err := newThumbnailCache(cfg.Thumbnails)

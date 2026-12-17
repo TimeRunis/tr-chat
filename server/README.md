@@ -50,7 +50,7 @@ WebSocket 连接路径为 `/ws/v1`。收到 `session.ready` 后同步会话。�
 | --- | --- |
 | `GET /conversations` | 按最近活动时间倒序返回摘要。可用 `ids` 按逗号分隔查询最多 100 个会话，不能与 `cursor` 同用 |
 | `GET /sync/conversations` | 返回各会话的成员身份、可见范围、消息序号、变更序号和已读进度 |
-| `POST /conversations/{id}/messages` | 提交 `membershipId`、`clientMessageId`。文本用 `type=text` 和 `text`，正文非空，最多 16 KiB。附件用 `type=file` 和 `fileId`，见[上传与绑定](FILES.md#3-上传发送与下载) |
+| `POST /conversations/{id}/messages` | 提交 `membershipId`、`clientMessageId`。文本用 `type=text` 和 `text`，正文最多 16 KiB。[附件](FILES.md#3-上传发送与下载)用 `type=file` 和 `fileId`。[发送收藏表情](FILES.md#发送和识别表情)用 `type=sticker` 和 `stickerId` |
 | `POST /conversations/{id}/messages/forward` | [转发附件](FILES.md#转发附件)到目标会话。提交 `sourceFileId`（原消息的 `file.fileId`）、目标会话的 `membershipId` 和新的 `clientMessageId`。返回普通文件消息 |
 | `GET /conversations/{id}/messages` | 默认返回最新一页，按消息序号升序排列。向前翻页传 `beforeSeq`，向后补拉传 `afterSeq`，两者互斥且不含边界 |
 | `PUT /conversations/{id}/read` | 提交 `membershipId` 和 `readSeq`，返回已读位置和未读数 |
@@ -145,7 +145,7 @@ WebSocket 连接路径为 `/ws/v1`。收到 `session.ready` 后同步会话。�
 
 | 接口 | 操作 |
 | --- | --- |
-| `GET /conversations/{id}/members` | 查看成员的 `userId`、`displayName`、`role` 和 `membershipId` |
+| `GET /conversations/{id}/members` | 按群主、管理员、普通成员依次返回，同一角色按 `userId` 升序排列。包含 `displayName`、`role` 和 `membershipId` |
 | `GET /conversations/{id}/files` | 按 `category` 查询[群文件](FILES.md#群文件列表) |
 | `PATCH /conversations/{id}` | 提交 `title` 修改群名 |
 | `POST /conversations/{id}/avatar/uploads` | [上传或替换群头像](FILES.md#群头像)，完成后返回群摘要 |
@@ -191,6 +191,8 @@ WebSocket 连接路径为 `/ws/v1`。收到 `session.ready` 后同步会话。�
 ## 图片、视频与文件
 
 附件和头像统一先[申请上传地址](FILES.md#申请地址)，按返回的传输方式上传。磁盘使用后端中转，SharePoint 默认直传直下。详见[断点续传](FILES.md#顺序分片和断点续传)、[下载](FILES.md#断点下载)与[缩略图](FILES.md#4-图片和视频缩略图)。
+
+保存聊天图片到[收藏表情](FILES.md#收藏表情)后，原附件过期或撤回不影响收藏。默认每人 100 个，每个最多 1 MB，可批量取消。
 
 ## 开发与检查
 

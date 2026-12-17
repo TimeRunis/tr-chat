@@ -12,6 +12,9 @@
 | `backends.disk.directory` | `attachments` | 本地存储路径，相对路径以 `dataDir` 为准 |
 | `maxBytes` | `25MB` | 单个附件的大小上限，拒绝空文件 |
 | `userQuotaBytes` | `1GB` | 每人附件和头像总配额，包括上传中和待清理的文件，不能小于单文件上限 |
+| `stickers.maxBytes` | `1MB` | 单个收藏表情的大小上限，可调低，最大 1 MB |
+| `stickers.maxCount` | 100 | 每个账号的[收藏表情](#收藏表情)数量上限，须为正整数 |
+| `stickers.keepDays` | 30 | 已发送的表情从最后一人取消收藏起保留的天数。0 表示立即进入清理 |
 | `maxTransfers` | 4 | 后端传输与清理任务共享的并发上限，直连的数据传输不占名额 |
 | `timeout` | `10m` | 单次后端传输超时，1 秒至 24 小时 |
 | `resumeTTL` | `24h` | 每次确认中转分片后重新计时。直传从远端会话到期时开始计时。省略时沿用 `readyTTL` |
@@ -54,6 +57,7 @@
 | --- | --- |
 | `avatar` | `avatars` |
 | `groupAvatar` | `group-avatars/{conversationId}` |
+| `sticker` | `stickers` |
 | `image` | `images/{year}/{month}/{day}` |
 | `video` | `videos/{year}/{month}/{day}` |
 | `file` | `files` |
@@ -63,8 +67,8 @@
 | `{year}`、`{month}`、`{day}`、`{date}` | 四位年、两位月、两位日、完整日期 `YYYY-MM-DD` |
 | `{hour}`、`{minute}`、`{second}` | 24 小时制时分秒，各两位 |
 | `{category}` | 上表中的类别名 |
-| `{userId}` | 上传人 ID，群头像取实际操作人 ID |
-| `{conversationId}` | 会话 ID，群头像取群 ID。个人头像不可使用 |
+| `{userId}` | 上传人 ID，群头像取实际操作人 ID，表情取创建副本的收藏人 ID |
+| `{conversationId}` | 会话 ID，群头像取群 ID。个人头像和收藏表情不可使用 |
 
 本地目录相对 `directory`，SharePoint 目录相对 `folderId` 指定的文件夹。服务端自动创建子目录，使用 UUID 命名文件。中转按文件内容识别类型，直传按申请的媒体类型选择目录。
 
@@ -152,7 +156,7 @@
 
 | 用途 | POST 地址 | JSON 字段 |
 | --- | --- | --- |
-| 私聊或群聊附件 | `/conversations/{id}/uploads` | `clientUploadId`、`membershipId`、`name`、`size`、`mediaType`、可选 `isAnimated` |
+| 私聊或群聊附件 | `/conversations/{id}/uploads` | `clientUploadId`、`membershipId`、`name`、`size`、`mediaType`，可选 `isAnimated` 和 [`sha256`](#附件哈希与缓存) |
 | 个人头像 | `/users/me/avatar/uploads` | `clientUploadId`、`size`、`mediaType` |
 | 群头像 | `/conversations/{id}/avatar/uploads` | `clientUploadId`、`membershipId`、`size`、`mediaType` |
 
@@ -216,6 +220,45 @@
 - **存储**　直接复用原件，转发不续期。转发时检查存储配置和已知失效标记，不访问磁盘或 SharePoint。手动删除的原件在后端确认丢失前仍可能被转发。
 - **配额**　转发受当前单文件上限和转发人总配额限制。每个账号对同一存储对象只计一次。仅接收或查看文件不占用配额。独立上传的同名或相同内容文件分别占用配额。
 
+### 收藏表情
+
+表情副本默认写入独立的 `stickers/` 目录。将 `files.paths.sticker` 设为 `"表情包/{year}/{month}"` 后重启，新副本会按创建年月分目录存放。已有副本保留在原位置。
+
+从本人可见的消息中取 `file.fileId` 收藏图片。支持 JPEG、PNG、GIF、WebP 和 BMP，动图保留原始帧。首次收藏会在默认存储中创建独立文件记录和副本。撤回消息、删除私聊、原附件过期都不影响收藏。表情只占收藏名额，不占附件和头像配额。调低上限会保留已有收藏。
+
+| 接口 | 请求与返回 |
+| --- | --- |
+| `POST /api/v1/stickers` | 提交 `{"sourceFileId":"123"}`，返回收藏项。重复收藏相同内容返回原收藏项 |
+| `GET /api/v1/stickers?limit=30&cursor=...` | 按收藏时间从新到旧分页。首页省略 `cursor`，后续传 `nextCursor`。返回 `items`、`hasMore`、`nextCursor`、`count`、`maxCount`、`maxBytes` |
+| `GET /api/v1/stickers/{stickerId}/content` | 读取本人的表情，返回图片或 302 临时下载地址 |
+| `DELETE /api/v1/stickers/{stickerId}` | 取消本人单个收藏，返回 `removed` 数量 |
+| `POST /api/v1/stickers/batch-delete` | 提交 `{"stickerIds":["1","2"]}`，返回实际删除数量，如 `{"removed":2}`。同一 ID 只计一次，忽略不存在及他人的收藏 |
+
+收藏项包含 `stickerId`、`createdAt`、`size`、`mediaType`、`isAnimated` 和服务端计算的 `sha256`。`stickerId` 只标识本人的收藏。收藏时服务端会读取原图来校验和去重，包括 SharePoint 直传的图片。下载沿用副本所在存储的下载策略。
+
+### 发送和识别表情
+
+调用 `POST /api/v1/conversations/{id}/messages`，使用目标会话的 `membershipId` 和本人收藏列表里的 `stickerId`。每次新发送生成一个 `clientMessageId`，重试时复用。
+
+```json
+{
+  "type": "sticker",
+  "stickerId": "123",
+  "membershipId": "b1232aae-924c-4fe7-b7ac-dbcb2d05a18f",
+  "clientMessageId": "5bdc59e1-a7ca-4e0d-8c7e-a48bf0157e10"
+}
+```
+
+无需重新上传或传 `fileId`。接收方可通过 `GET /api/v1/files/{fileId}/content` 下载，也可以用消息中的 `file.fileId` 收藏该表情。
+
+发送结果、历史和 WebSocket 推送均返回 `type="file"`。客户端先检查 `file.isInvalid`，再根据 `file.isSticker` 展示表情。静态表情同样返回 `true`，普通动图返回 `false`。转发保留表情标记，原聊天图片不会因被收藏而变成表情。
+
+多人收藏及发送相同内容共用一份表情副本。取消收藏立即释放个人名额。只要有人收藏，副本永久保留。最后一人取消后，无消息引用的副本进入清理，仍在聊天中的表情按 `files.stickers.keepDays` 保留。重新收藏取消倒计时，转发不续期。
+
+表情有独立的清理任务，启动时和每分钟分批执行，删除失败会重试。普通附件的 `files.retention` 设置不影响表情。过期后历史消息保留，`file.isInvalid=true`，推送 `message.file_invalidated`。
+
+超出数量上限返回 `409 STICKER_LIMIT`，图片过大返回 `413 STICKER_TOO_LARGE`，格式不支持返回 `415 STICKER_FORMAT`。原附件不可见返回 404，已失效返回 410。
+
 ### 断点下载
 
 `GET /files/{fileId}/content` 获取原件，支持 `Range: bytes=<起点>-`。保存同一来源的 `ETag` 后，可通过 `If-Range` 验证续传版本。
@@ -237,11 +280,23 @@
 
 ### 消息中的附件
 
-发送响应、消息推送、会话摘要、历史、变更补拉和群文件列表共用 `file` 对象，含 `fileId`、`name`、`size`、`mediaType` 和 `isAnimated`。文本消息的 `file` 为 `null`。
+发送响应、消息推送、会话摘要、历史、变更补拉和群文件列表共用 `file` 对象，含 `fileId`、`name`、`size`、`mediaType`、`isAnimated` 和 `isSticker`。文本消息的 `file` 为 `null`。
 
 原件丢失或到期后，所有引用该原件的消息保留文件信息，增加 `file.isInvalid=true`。省略该字段时按 `false` 处理。客户端可显示“附件已失效”，停止请求原件和缩略图。失效消息仍可撤回。
 
 中转检查 GIF、PNG/APNG 和 WebP 的动画信息。直传采用申请时提交的 `isAnimated`，省略时为 `false`。`image/apng` 归一为 `image/png`。动图可直接加载原件。
+
+### 附件哈希与缓存
+
+消息的 `file.sha256` 是原件的 SHA-256，采用 64 位小写十六进制。转发保留原件摘要。缩略图使用单独的缓存键。
+
+| `file.sha256Source` | 含义与缓存建议 |
+| --- | --- |
+| `server` | 服务端已计算原件摘要。本地上传、中转上传及表情消息使用此值。可在同一服务器和账号范围内按哈希复用已校验的原件 |
+| `client` | 直传时上传者提供的摘要。接收端须按文件 ID 下载并核对原件后再去重，不能仅凭声明读取其他缓存内容 |
+| 两个字段都缺省 | 没有可用摘要。按 `fileId` 查缓存，取得原件后可在本机计算 |
+
+支持直传的客户端应在申请上传时提交原件的 `sha256`，重试同一 `clientUploadId` 时保持一致。中转完成后以服务端计算结果为准。旧附件已有的服务端摘要会随消息返回。旧直传图片被收藏时会顺带补齐原件及转发记录的摘要，重新读取历史后可见。
 
 ### 重试和故障
 

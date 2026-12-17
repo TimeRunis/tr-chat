@@ -212,7 +212,8 @@ func TestAnimationThroughMessageAndGallery(t *testing.T) {
 	}
 	for _, m := range []object{sent, pushed, first(base + "/files?category=image"), first(base + "/messages"), first(conversations)["lastMessage"].(object)} {
 		file := m["file"].(object)
-		if file["mediaType"] != "image/gif" || file["isAnimated"] != true || len(file) != 5 {
+		if file["mediaType"] != "image/gif" || file["isAnimated"] != true || file["isSticker"] != false ||
+			file["sha256"] != fmt.Sprintf("%x", sha256.Sum256(data)) || file["sha256Source"] != "server" {
 			t.Fatal(file)
 		}
 	}

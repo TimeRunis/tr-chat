@@ -26,9 +26,9 @@ func (f *fixture) pending(t *testing.T, token string) object {
 func TestGroupLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	f := start(t, dir)
-	owner, ot := f.user(t, "owner")
-	admin, at := f.user(t, "admin")
 	member, mt := f.user(t, "member")
+	admin, at := f.user(t, "admin")
+	owner, ot := f.user(t, "owner")
 	outsider, xt := f.user(t, "outside")
 	adminWS := f.socket(t, at)
 	req := object{"kind": "group", "clientRequestId": uuid.NewString(), "title": " 仲夏夜 ", "memberIds": []string{admin, member, member, owner}, "historyPolicy": object{"mode": "none"}}
@@ -61,7 +61,7 @@ func TestGroupLifecycle(t *testing.T) {
 	}
 	mid := summary(mt)["membershipId"].(string)
 	roster := f.request(t, "GET", members, mt, nil, 200)["items"].([]any)
-	if len(roster) != 3 {
+	if len(roster) != 3 || roster[0].(object)["userId"] != owner || roster[1].(object)["userId"] != member || roster[2].(object)["userId"] != admin {
 		t.Fatal(roster)
 	}
 	f.request(t, "GET", members, xt, nil, 404)
@@ -99,6 +99,10 @@ func TestGroupLifecycle(t *testing.T) {
 		t.Fatal(got)
 	}
 	read(t, adminWS, "conversation.changed")
+	roster = f.request(t, "GET", members, mt, nil, 200)["items"].([]any)
+	if len(roster) != 3 || roster[0].(object)["userId"] != owner || roster[1].(object)["userId"] != admin || roster[2].(object)["userId"] != member {
+		t.Fatal("expected owner, admin, member", roster)
+	}
 	setRole(at, aid, member, "admin", 403)
 	setRole(at, aid, admin, "member", 403)
 	f.request(t, "DELETE", base+"?membershipId="+aid, at, nil, 403)

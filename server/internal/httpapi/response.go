@@ -67,6 +67,12 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 409, "UPLOAD_PENDING", "文件或图片尺寸尚未就绪，请稍后重新确认")
 	case errors.Is(err, media.ErrFileInvalid):
 		problem(w, 410, "FILE_INVALID", "附件已失效")
+	case errors.Is(err, media.ErrStickerLimit):
+		problem(w, 409, "STICKER_LIMIT", "收藏的表情数量已达上限")
+	case errors.Is(err, media.ErrStickerSize):
+		problem(w, 413, "STICKER_TOO_LARGE", "图片超过单个表情大小限制")
+	case errors.Is(err, media.ErrStickerFormat):
+		problem(w, 415, "STICKER_FORMAT", "不支持的表情图片格式")
 	case errors.Is(err, media.ErrStorage):
 		problem(w, 503, "STORAGE_UNAVAILABLE", "附件存储暂时不可用")
 	case errors.Is(err, message.ErrFile):

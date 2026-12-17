@@ -59,6 +59,10 @@ func (s *Service) Download(ctx context.Context, uid, id int64, thumbnail bool, s
 	if err == nil || thumbnail {
 		return content, err
 	}
+	return content, s.originalError(ctx, a, err)
+}
+
+func (s *Service) originalError(ctx context.Context, a query.Attachment, err error) error {
 	// A missing rendition or an expired temporary link is not proof that
 	// the original has disappeared. Recheck the stored object itself.
 	link, _ := errors.AsType[*storage.LinkError](err)
@@ -70,12 +74,12 @@ func (s *Service) Download(ctx context.Context, uid, id int64, thumbnail bool, s
 				id = a.SharedObjectID.Int64
 			}
 			if _, writeErr := s.invalidateObject(ctx, id, false); writeErr != nil {
-				return Content{}, writeErr
+				return writeErr
 			}
-			return Content{}, ErrFileInvalid
+			return ErrFileInvalid
 		}
 	}
-	return content, err
+	return err
 }
 
 func (s *Service) openContent(ctx context.Context, configID, provider, raw string, size int64, mediaType, name string, thumbnail bool, selectRange SelectRange) (Content, error) {

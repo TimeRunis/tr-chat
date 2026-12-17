@@ -54,8 +54,8 @@ func TestOpenAndRollback(t *testing.T) {
 		t.Fatal(mode, err)
 	}
 	for sql, want := range map[string]int{
-		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 13, "PRAGMA query_only": 1,
-		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 11,
+		"PRAGMA foreign_keys": 1, "PRAGMA user_version": 15, "PRAGMA query_only": 1,
+		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'": 13,
 	} {
 		var n int
 		if err = db.read.QueryRow(sql).Scan(&n); err != nil || n != want {

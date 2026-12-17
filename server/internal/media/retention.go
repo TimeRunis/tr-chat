@@ -129,16 +129,7 @@ func (s *Service) invalidateObject(ctx context.Context, objectID int64, expired 
 		}
 		now := time.Now().UnixMilli()
 		for _, row := range rows {
-			seq, err := q.AdvanceChange(ctx, row.ConversationID)
-			if err != nil {
-				return err
-			}
-			if err := q.ChangeFileMessage(ctx, query.ChangeFileMessageParams{ID: row.ID, ChangeSeq: seq}); err != nil {
-				return err
-			}
-			if err := q.EnqueueMessage(ctx, query.EnqueueMessageParams{
-				EventType: "message.file_invalidated", ResourceID: row.ID, AvailableAt: now, CreatedAt: now,
-			}); err != nil {
+			if err := notifyFileInvalid(ctx, q, row.ConversationID, row.ID, now); err != nil {
 				return err
 			}
 		}
@@ -146,4 +137,17 @@ func (s *Service) invalidateObject(ctx context.Context, objectID int64, expired 
 		return nil
 	})
 	return changed && err == nil, err
+}
+
+func notifyFileInvalid(ctx context.Context, q *query.Queries, cid, id, now int64) error {
+	seq, err := q.AdvanceChange(ctx, cid)
+	if err != nil {
+		return err
+	}
+	if err := q.ChangeFileMessage(ctx, query.ChangeFileMessageParams{ID: id, ChangeSeq: seq}); err != nil {
+		return err
+	}
+	return q.EnqueueMessage(ctx, query.EnqueueMessageParams{
+		EventType: "message.file_invalidated", ResourceID: id, AvailableAt: now, CreatedAt: now,
+	})
 }

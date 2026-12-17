@@ -109,7 +109,14 @@ func TestDirectResumeAndExpiry(t *testing.T) {
 	base, mid := uploadGroup(t, f, token)
 	in := object{"membershipId": mid, "clientUploadId": uuid.NewString(), "size": "8", "mediaType": "image/gif", "name": "test.gif", "isAnimated": true}
 	begin := func() object { return f.request(t, "POST", base+"/uploads", token, in, 200) }
+	in["sha256"] = strings.Repeat("x", 64)
+	f.request(t, "POST", base+"/uploads", token, in, 400)
+	in["sha256"] = strings.Repeat("AB", 32)
 	u := begin()
+	in["sha256"] = strings.Repeat("ab", 32)
+	if u["sha256"] != in["sha256"] || u["sha256Source"] != "client" {
+		t.Fatal(u)
+	}
 	if u["transferMode"] != "direct" || u["uploadUrl"] != "https://remote.example/upload/1" || u["offset"] != "0" {
 		t.Fatal(u)
 	}
@@ -141,7 +148,7 @@ func TestDirectResumeAndExpiry(t *testing.T) {
 	path := "/api/v1/files/" + u["fileId"].(string)
 	f.request(t, "GET", path+"/content", token, nil, 404)
 	msg := f.request(t, "POST", base+"/messages", token, object{"membershipId": mid, "type": "file", "clientMessageId": uuid.NewString(), "fileId": u["fileId"]}, 200)
-	if file := msg["file"].(object); len(file) != 5 || file["isAnimated"] != true {
+	if file := msg["file"].(object); file["sha256"] != in["sha256"] || file["sha256Source"] != "client" || file["isAnimated"] != true || file["isSticker"] != false {
 		t.Fatal(file)
 	}
 	f.request(t, "GET", path+"/content", other, nil, 404)

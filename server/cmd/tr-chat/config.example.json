@@ -31,9 +31,15 @@
       "timeZone": "Asia/Shanghai",
       "avatar": "avatars",
       "groupAvatar": "group-avatars/{conversationId}",
+      "sticker": "stickers",   // 收藏表情的独立目录，可改为 "表情包/{year}/{month}"
       "image": "images/{year}/{month}/{day}",
       "video": "videos/{year}/{month}/{day}",
       "file": "files"
+    },
+    "stickers": {
+      "maxBytes": "1MB",       // 单个表情大小，最多 1MB
+      "maxCount": 100,         // 每人最多收藏的表情数，重复收藏不占名额
+      "keepDays": 30           // 已发送表情从最后一人取消收藏起保留的天数，0 表示立即进入清理
     },
     "avatars": {
       // 个人头像和群头像由客户端处理成 512×512，服务端不裁剪、不转码

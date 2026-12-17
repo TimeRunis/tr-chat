@@ -160,7 +160,8 @@ func TestPresenceAcrossDevicesAndGroups(t *testing.T) {
 			t.Fatal("unexpected profile presence")
 		}
 		rows := f.request(t, "GET", base+"/members", bob, nil, 200)["items"].([]any)
-		if len(rows) != 2 || rows[0].(object)["userId"] != userID || rows[0].(object)["online"] != online || rows[1].(object)["online"] != true {
+		if len(rows) != 2 || rows[0].(object)["role"] != "owner" || rows[0].(object)["online"] != true ||
+			rows[1].(object)["userId"] != userID || rows[1].(object)["online"] != online {
 			t.Fatal("incorrect roster", rows)
 		}
 		if _, ok := current(stranger)["online"]; ok {

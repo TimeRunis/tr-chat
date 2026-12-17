@@ -193,8 +193,9 @@ func (q *Queries) RecallMessage(ctx context.Context, arg RecallMessageParams) (M
 }
 
 const retireAttachment = `-- name: RetireAttachment :execrows
-UPDATE attachment SET state=CASE WHEN state='bound' THEN 'deleting' ELSE state END,
-    lease_until=CASE WHEN state='bound' THEN 0 ELSE lease_until END
+UPDATE attachment SET state=CASE WHEN sticker_file_id IS NOT NULL THEN 'deleted' WHEN state='bound' THEN 'deleting' ELSE state END,
+    object_ref=CASE WHEN sticker_file_id IS NOT NULL THEN '{}' ELSE object_ref END,
+    lease_until=CASE WHEN state='bound' AND sticker_file_id IS NULL THEN 0 ELSE lease_until END
 WHERE id=? AND state IN ('bound','deleting','deleted')
 `
 

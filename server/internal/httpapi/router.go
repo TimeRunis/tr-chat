@@ -87,6 +87,11 @@ func (a *API) Router() http.Handler {
 		r.Get("/sync/conversations", a.auth(a.progress))
 		r.Get("/conversations/{id}/files", a.auth(a.groupFiles))
 		if a.Files != nil {
+			r.Get("/stickers", a.auth(a.listStickers))
+			r.Post("/stickers", a.auth(a.saveSticker))
+			r.Get("/stickers/{id}/content", a.auth(a.stickerContent))
+			r.Delete("/stickers/{id}", a.auth(a.deleteSticker))
+			r.Post("/stickers/batch-delete", a.auth(a.deleteStickers))
 			r.Delete("/users/me/avatar", a.auth(a.deleteAvatar))
 			r.Get("/users/{uid}/avatar", a.auth(a.avatar))
 			r.Delete("/conversations/{id}/avatar", a.auth(a.deleteGroupAvatar))

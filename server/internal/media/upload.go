@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -47,6 +48,7 @@ type UploadRequest struct {
 	Size       int64  `json:"size,string"`
 	MediaType  string `json:"mediaType"`
 	IsAnimated bool   `json:"isAnimated"`
+	SHA256     string `json:"sha256"`
 }
 
 func (s *Service) checkRequest(in UploadRequest, maxSize int64) error {
@@ -83,6 +85,7 @@ func (s *Service) checkQuota(ctx context.Context, q *query.Queries, uid, size in
 
 func uploadInfo(a query.Attachment) Upload {
 	info := Upload{File: message.File{ID: a.ID, Name: a.OriginalName, Size: a.ByteSize.Int64, MediaType: a.MediaType, IsAnimated: a.IsAnimated}, State: a.State}
+	info.File.SetDigest(a.Sha256, a.ClientSha256)
 	if a.ExpiresAt.Valid {
 		at := time.UnixMilli(a.ExpiresAt.Int64).UTC()
 		info.ExpiresAt = &at
@@ -126,6 +129,15 @@ func (s *Service) findUpload(ctx context.Context, uid, cid int64, clientID, memb
 
 // Reserve quota and a single destination before doing any provider I/O.
 func (s *Service) BeginFile(ctx context.Context, uid, cid int64, in UploadRequest) (Upload, error) {
+	if in.SHA256 != "" {
+		if len(in.SHA256) != 64 {
+			return Upload{}, core.ErrInvalid
+		}
+		if _, err := hex.DecodeString(in.SHA256); err != nil {
+			return Upload{}, core.ErrInvalid
+		}
+		in.SHA256 = strings.ToLower(in.SHA256)
+	}
 	if err := s.checkRequest(in, s.stores.MaxBytes); err != nil {
 		return Upload{}, err
 	}
@@ -157,7 +169,7 @@ func (s *Service) BeginFile(ctx context.Context, uid, cid int64, in UploadReques
 		a, err = q.FindUpload(ctx, query.FindUploadParams{UploaderID: uid, ClientUploadID: in.ClientID})
 		if err == nil {
 			if a.ConversationID != cid || a.MembershipID != in.Membership || a.OriginalName != in.Name || a.ByteSize.Int64 != in.Size ||
-				!a.Sha256.Valid && (a.MediaType != typ || a.IsAnimated != in.IsAnimated) {
+				a.ClientSha256.String != in.SHA256 || !a.Sha256.Valid && (a.MediaType != typ || a.IsAnimated != in.IsAnimated) {
 				return core.ErrConflict
 			}
 			return nil
@@ -177,7 +189,8 @@ func (s *Service) BeginFile(ctx context.Context, uid, cid int64, in UploadReques
 			UploaderID: uid, ConversationID: cid, MembershipID: in.Membership, ClientUploadID: in.ClientID,
 			StorageConfigID: target.ID, Provider: target.Kind, ObjectRef: reservation(target, key, in.Size),
 			OriginalName: in.Name, MediaType: typ, IsAnimated: in.IsAnimated, ByteSize: sql.NullInt64{Int64: in.Size, Valid: true},
-			LeaseToken: store.Present(uuid.NewString()), LeaseUntil: s.reservationExpiry(now, in.Size), CreatedAt: now.UnixMilli(),
+			ClientSha256: sql.NullString{String: in.SHA256, Valid: in.SHA256 != ""},
+			LeaseToken:   store.Present(uuid.NewString()), LeaseUntil: s.reservationExpiry(now, in.Size), CreatedAt: now.UnixMilli(),
 		})
 		return err
 	})

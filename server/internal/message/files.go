@@ -12,12 +12,24 @@ import (
 var ErrFile = errors.New("attachment not ready or already used")
 
 type File struct {
-	ID         int64  `json:"fileId,string"`
-	Name       string `json:"name"`
-	Size       int64  `json:"size,string"`
-	MediaType  string `json:"mediaType"`
-	IsAnimated bool   `json:"isAnimated"`
-	IsInvalid  bool   `json:"isInvalid,omitempty"`
+	ID           int64  `json:"fileId,string"`
+	Name         string `json:"name"`
+	Size         int64  `json:"size,string"`
+	MediaType    string `json:"mediaType"`
+	IsAnimated   bool   `json:"isAnimated"`
+	IsSticker    bool   `json:"isSticker"`
+	SHA256       string `json:"sha256,omitempty"`
+	SHA256Source string `json:"sha256Source,omitempty"`
+	IsInvalid    bool   `json:"isInvalid,omitempty"`
+}
+
+// A direct uploader's claim must never replace a server-computed digest.
+func (f *File) SetDigest(verified, claimed sql.NullString) {
+	if verified.Valid {
+		f.SHA256, f.SHA256Source = verified.String, "server"
+	} else if claimed.Valid {
+		f.SHA256, f.SHA256Source = claimed.String, "client"
+	}
 }
 
 type ForwardRequest struct {
@@ -41,6 +53,16 @@ func (s *Service) ForwardFile(ctx context.Context, uid, cid int64, r ForwardRequ
 }
 
 func (r MessageRequest) bindFile(ctx context.Context, q *query.Queries, uid, cid, id, now int64, forwarder FileForwarder) (int64, error) {
+	if r.Type == "sticker" {
+		fileID, err := q.SendSticker(ctx, query.SendStickerParams{
+			SenderID: uid, TargetID: cid, MembershipID: r.Membership, FavoriteID: id,
+			InternalID: "sticker:" + r.Membership + ":" + r.ClientID, CreatedAt: now,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, core.ErrNotFound
+		}
+		return fileID, err
+	}
 	if forwarder != nil {
 		return forwarder.ForwardAttachment(ctx, q, query.ForwardAttachmentParams{
 			SenderID: uid, TargetID: cid, MembershipID: r.Membership, SourceID: id,
@@ -74,7 +96,9 @@ func (s *Service) PopulateFiles(ctx context.Context, messages []*Message) error 
 	}
 	files := map[int64]*File{}
 	for _, r := range rows {
-		files[r.ID] = &File{ID: r.ID, Name: r.OriginalName, Size: r.ByteSize.Int64, MediaType: r.MediaType, IsAnimated: r.IsAnimated, IsInvalid: r.State != "bound"}
+		files[r.ID] = &File{ID: r.ID, Name: r.OriginalName, Size: r.ByteSize.Int64, MediaType: r.MediaType,
+			IsAnimated: r.IsAnimated, IsSticker: r.StickerFileID.Valid, IsInvalid: r.State != "bound"}
+		files[r.ID].SetDigest(r.Sha256, r.ClientSha256)
 	}
 	for _, m := range messages {
 		if m.File == nil {

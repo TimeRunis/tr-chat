@@ -175,7 +175,7 @@ AND EXISTS (
     WHERE viewer.conversation_id=?1 AND viewer.user_id=?2
       AND viewer.active=1 AND c.kind='group' AND c.dissolved_at IS NULL
 )
-ORDER BY m.user_id
+ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.user_id
 `
 
 type GroupRosterParams struct {

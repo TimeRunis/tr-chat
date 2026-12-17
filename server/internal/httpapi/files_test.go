@@ -174,7 +174,7 @@ func TestAttachments(t *testing.T) {
 	delete(req, "text")
 	socket := f.socket(t, member)
 	msg := f.request(t, "POST", base+"/messages", owner, req, 200)
-	if msg["seq"] != "1" || msg["file"].(object)["fileId"] != fileID || msg["file"].(object)["isAnimated"] != false || len(msg["file"].(object)) != 5 {
+	if file := msg["file"].(object); msg["seq"] != "1" || file["fileId"] != fileID || file["isAnimated"] != false || file["isSticker"] != false || file["sha256Source"] != "server" {
 		t.Fatal(msg)
 	}
 	if again := f.request(t, "POST", base+"/messages", owner, req, 200); again["messageId"] != msg["messageId"] {

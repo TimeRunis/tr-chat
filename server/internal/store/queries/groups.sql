@@ -18,7 +18,7 @@ AND EXISTS (
     WHERE viewer.conversation_id=sqlc.arg(cid) AND viewer.user_id=sqlc.arg(viewer_id)
       AND viewer.active=1 AND c.kind='group' AND c.dissolved_at IS NULL
 )
-ORDER BY m.user_id;
+ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.user_id;
 
 -- name: JoinMember :one
 INSERT INTO conversation_member(conversation_id,user_id,membership_id,role,visible_from_seq,joined_seq,read_seq,created_at)

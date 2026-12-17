@@ -12,11 +12,11 @@ WHERE (event_type IN ('message.created','message.edited','message.recalled','mes
 DELETE FROM message WHERE conversation_id=?;
 
 -- name: PurgeDeletedDirectFiles :exec
-DELETE FROM attachment WHERE conversation_id=? AND state='deleted';
+DELETE FROM attachment WHERE conversation_id=? AND (state='deleted' OR sticker_file_id IS NOT NULL);
 
 -- name: RetireDirectFiles :exec
 UPDATE attachment SET state='deleting',expires_at=NULL,
-    original_name='',media_type='',sha256=NULL,is_animated=0,
+    original_name='',media_type='',sha256=NULL,client_sha256=NULL,is_animated=0,
     lease_token=CASE WHEN state='deleting' THEN lease_token END,
     lease_until=CASE WHEN state='deleting' THEN lease_until ELSE 0 END
 WHERE conversation_id=? AND state!='deleted';

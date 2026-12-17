@@ -5,7 +5,7 @@ SELECT * FROM attachment WHERE uploader_id=? AND client_upload_id=?;
 SELECT CAST(
     coalesce((SELECT sum(objects.size) FROM (
         SELECT max(a.byte_size) AS size FROM attachment a
-        WHERE a.uploader_id=sqlc.arg(uid) AND a.state!='deleted'
+        WHERE a.uploader_id=sqlc.arg(uid) AND a.state!='deleted' AND a.sticker_file_id IS NULL
         GROUP BY coalesce(a.shared_object_id,a.id)
     ) objects),0)
   + coalesce((SELECT sum(v.byte_size) FROM avatar v WHERE v.user_id=sqlc.arg(uid)),0)
@@ -13,8 +13,8 @@ SELECT CAST(
 
 -- name: StartUpload :one
 INSERT INTO attachment(uploader_id,conversation_id,membership_id,client_upload_id,storage_config_id,provider,object_ref,
- original_name,media_type,byte_size,sha256,is_animated,state,lease_token,lease_until,created_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'uploading',?,?,?) RETURNING *;
+ original_name,media_type,byte_size,sha256,client_sha256,is_animated,state,lease_token,lease_until,created_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'uploading',?,?,?) RETURNING *;
 
 -- name: SaveFileProgress :execrows
 UPDATE attachment SET object_ref=sqlc.arg(progress),lease_until=sqlc.arg(until)
@@ -34,14 +34,14 @@ WHERE id=? AND uploader_id=? AND conversation_id=? AND membership_id=? AND state
 
 -- name: ForwardAttachment :one
 INSERT INTO attachment(uploader_id,conversation_id,membership_id,client_upload_id,storage_config_id,provider,
-    object_ref,original_name,media_type,byte_size,sha256,is_animated,state,created_at,shared_object_id)
+    object_ref,original_name,media_type,byte_size,sha256,client_sha256,is_animated,state,created_at,shared_object_id,sticker_file_id)
 SELECT sqlc.arg(sender_id),sqlc.arg(target_id),sqlc.arg(membership_id),sqlc.arg(internal_id),a.storage_config_id,a.provider,
-    a.object_ref,a.original_name,a.media_type,a.byte_size,a.sha256,a.is_animated,'bound',a.created_at,coalesce(a.shared_object_id,a.id)
+    a.object_ref,a.original_name,a.media_type,a.byte_size,a.sha256,a.client_sha256,a.is_animated,'bound',a.created_at,coalesce(a.shared_object_id,a.id),a.sticker_file_id
 FROM attachment a WHERE a.id=sqlc.arg(source_id) AND a.state='bound'
 RETURNING id;
 
 -- name: FileDetails :many
-SELECT a.id,a.original_name,a.media_type,a.byte_size,a.is_animated,a.state
+SELECT a.id,a.original_name,a.media_type,a.byte_size,a.is_animated,a.sticker_file_id,a.state,a.sha256,a.client_sha256
 FROM attachment a JOIN message msg ON msg.file_id=a.id AND msg.conversation_id=a.conversation_id
 WHERE a.id IN (sqlc.slice('ids'));
 
@@ -53,7 +53,7 @@ WHERE a.id=? AND m.user_id=? AND m.active=1 AND m.visible_from_seq<=msg.seq;
 -- name: GroupFiles :many
 WITH files AS (
     SELECT msg.id AS message_id,msg.seq,msg.sender_id,msg.created_at,u.display_name,
-           a.id AS file_id,a.original_name,a.byte_size,a.media_type,a.is_animated,a.state,
+           a.id AS file_id,a.original_name,a.byte_size,a.media_type,a.is_animated,a.sticker_file_id,a.state,a.sha256,a.client_sha256,
            CAST(CASE WHEN a.media_type LIKE 'image/%' THEN 'image'
                      WHEN a.media_type LIKE 'video/%' THEN 'video'
                      ELSE 'file' END AS TEXT) AS category

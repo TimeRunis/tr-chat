@@ -13,7 +13,7 @@ func (s *Service) ForwardAttachment(ctx context.Context, q *query.Queries, p que
 	if err != nil {
 		return 0, err
 	}
-	if source.ByteSize.Int64 > s.stores.MaxBytes {
+	if !source.StickerFileID.Valid && source.ByteSize.Int64 > s.stores.MaxBytes {
 		return 0, ErrTooLarge
 	}
 	if _, _, err := locateObject(s.stores, source.StorageConfigID, source.Provider, source.ObjectRef); err != nil {
@@ -25,8 +25,10 @@ func (s *Service) ForwardAttachment(ctx context.Context, q *query.Queries, p que
 	}
 	// Count the new row together with prior references to the same object.
 	// A quota failure rolls back both the reference and the send.
-	if err := s.checkQuota(ctx, q, p.SenderID, 0); err != nil {
-		return 0, err
+	if !source.StickerFileID.Valid {
+		if err := s.checkQuota(ctx, q, p.SenderID, 0); err != nil {
+			return 0, err
+		}
 	}
 	return id, nil
 }
